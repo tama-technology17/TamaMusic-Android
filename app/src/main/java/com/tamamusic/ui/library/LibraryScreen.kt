@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -252,12 +253,17 @@ private fun SummaryCard(
         border = BorderStroke(1.dp, Hairline),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = Gold,
-                modifier = Modifier.size(24.dp),
-            )
+            Surface(
+                shape = CircleShape,
+                color = Gold.copy(alpha = 0.12f),
+                contentColor = Gold,
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    modifier = Modifier.padding(10.dp).size(24.dp),
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Text(
                 text = title,

@@ -218,6 +218,7 @@ fun TamaMusicApp(container: AppContainer) {
                             onPlay = onPlay,
                             onAlbumClick = { albumId -> navController.navigate("album/$albumId") },
                             onArtistClick = { artistId -> navController.navigate("artist/$artistId") },
+                            onSearchClick = { navigateToTab("search") },
                             currentTrackId = playerState.currentTrack?.id,
                             isPlaying = playerState.isPlaying,
                             onTogglePlayPause = playerManager::togglePlayPause,

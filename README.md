@@ -12,7 +12,8 @@ Coroutines/Flow.
 
 - **Beranda** — sapaan waktu, chips section, quick picks, dan rail rekomendasi
   dengan target minimal ±34 lagu unik dari API asli. Pull-to-refresh dan tombol
-  refresh manual memuat ulang rekomendasi terbaru.
+  refresh manual memuat ulang rekomendasi terbaru. Kartu pilihan cepat, tombol
+  acak rekomendasi, dan pintasan pencarian memudahkan mulai mendengarkan.
 - **Rekomendasi personal on-device** — riwayat dengar lokal (DataStore) dipakai
   untuk menyusun section “Karena kamu mendengarkan …”, lagu terkait, artis serupa,
   album, dan artis. Algoritma belajar dari perilaku (selesai/didengar lama/

@@ -27,6 +27,9 @@
     <string name="artist_section_videos">Video</string>
     <string name="artist_section_live">Penampilan langsung</string>
     <string name="artist_section_fans_also_like">Penggemar juga suka</string>
+    <string name="home_refresh">Muat ulang rekomendasi</string>
+    <string name="home_quick_picks">Pilihan cepat</string>
+    <string name="home_shuffle_recommendations">Acak rekomendasi</string>
     <string name="home_subtitle">Ada lagu untuk menemanimu.</string>
     <string name="home_search_hint">Cari lagu, artis, atau album</string>
     <string name="home_recommended">Rekomendasi untukmu</string>
