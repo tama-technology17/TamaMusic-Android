@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,12 +58,13 @@ import com.tamamusic.ui.components.HomeSkeleton
 import com.tamamusic.ui.components.RetryButton
 import com.tamamusic.ui.components.SectionHeader
 import com.tamamusic.ui.components.TrackCard
-import com.tamamusic.ui.components.TrackRow
+import com.tamamusic.ui.components.TrackArtwork
 import com.tamamusic.ui.theme.Cream
 import com.tamamusic.ui.theme.Gold
 import com.tamamusic.ui.theme.Hairline
 import com.tamamusic.ui.theme.Ink
 import com.tamamusic.ui.theme.InkElevated
+import com.tamamusic.ui.theme.InkRaised
 import com.tamamusic.ui.theme.Manrope
 import com.tamamusic.ui.theme.Muted
 import java.time.LocalTime
@@ -73,6 +75,7 @@ fun HomeScreen(
     onPlay: (tracks: List<Track>, startIndex: Int, sourceTag: String?) -> Unit,
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
+    onSearchClick: () -> Unit,
     currentTrackId: String?,
     isPlaying: Boolean,
     onTogglePlayPause: () -> Unit,
@@ -99,6 +102,7 @@ fun HomeScreen(
         onPlay = onPlay,
         onAlbumClick = onAlbumClick,
         onArtistClick = onArtistClick,
+        onSearchClick = onSearchClick,
         onRetry = { viewModel.load() },
         onRefresh = { viewModel.load(refresh = true) },
         currentTrackId = currentTrackId,
@@ -115,6 +119,7 @@ private fun HomeContent(
     onPlay: (tracks: List<Track>, startIndex: Int, sourceTag: String?) -> Unit,
     onAlbumClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
+    onSearchClick: () -> Unit,
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
     currentTrackId: String?,
@@ -200,7 +205,7 @@ private fun HomeContent(
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = stringResource(R.string.retry),
+                    contentDescription = stringResource(R.string.home_refresh),
                     tint = if (isRefreshing) Gold else Cream,
                     modifier = Modifier.size(20.dp),
                 )
@@ -251,6 +256,26 @@ private fun HomeContent(
                     }
                 }
 
+                item(key = "search-shortcut") {
+                    Surface(
+                        onClick = onSearchClick,
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = InkRaised,
+                        contentColor = Cream,
+                        border = BorderStroke(1.dp, Hairline),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(painterResource(R.drawable.ic_search), contentDescription = null, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text(stringResource(R.string.home_search_hint), style = MaterialTheme.typography.bodyMedium, color = Muted)
+                        }
+                    }
+                }
+
                 when (state) {
                     HomeUiState.Loading -> item(key = "loading") {
                         HomeSkeleton(modifier = Modifier.padding(top = 30.dp))
@@ -270,19 +295,40 @@ private fun HomeContent(
                             item(key = "quick-picks") {
                                 val quickPickQueue = sections.firstOrNull()?.tracks.orEmpty()
                                 Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 22.dp, start = 16.dp, end = 16.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 28.dp, start = 20.dp, end = 20.dp),
                                 ) {
-                                    quickPicks.forEachIndexed { index, track ->
-                                        TrackRow(
-                                            track = track,
-                                            artworkSize = 58.dp,
-                                            artworkCorner = 10.dp,
-                                            isCurrent = track.id == currentTrackId,
-                                            isPlaying = isPlaying,
-                                            onClick = { onPlay(quickPickQueue, index, "home") },
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(stringResource(R.string.home_section_eyebrow_for_you).uppercase(), style = MaterialTheme.typography.labelSmall, color = Gold)
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(stringResource(R.string.home_quick_picks), style = MaterialTheme.typography.headlineSmall, color = Cream)
+                                        }
+                                        Surface(
+                                            onClick = { onPlay(quickPickQueue.shuffled(), 0, "home") },
+                                            shape = CircleShape,
+                                            color = Gold,
+                                            contentColor = Ink,
+                                        ) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_shuffle),
+                                                contentDescription = stringResource(R.string.home_shuffle_recommendations),
+                                                modifier = Modifier.padding(12.dp).size(24.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(16.dp))
+                                    quickPicks.chunked(2).forEachIndexed { rowIndex, row ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                                            row.forEachIndexed { columnIndex, track ->
+                                                QuickPickTile(
+                                                    track = track,
+                                                    isCurrent = track.id == currentTrackId,
+                                                    modifier = Modifier.weight(1f),
+                                                    onClick = { onPlay(quickPickQueue, rowIndex * 2 + columnIndex, "home") },
+                                                )
+                                            }
+                                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                                        }
                                     }
                                 }
                             }
@@ -394,5 +440,42 @@ private fun HomeFilterChip(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
         )
+    }
+}
+
+@Composable
+private fun QuickPickTile(
+    track: Track,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = InkRaised,
+        contentColor = Cream,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(64.dp)) {
+            TrackArtwork(url = track.artworkUrl, modifier = Modifier.size(64.dp), cornerRadius = 0.dp)
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text(
+                    text = track.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isCurrent) Gold else Cream,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
