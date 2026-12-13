@@ -1,0 +1,144 @@
+package com.tamamusic.player
+
+import android.net.Uri
+import androidx.core.net.toUri
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import com.tamamusic.data.remote.StreamProvider
+import com.tamamusic.domain.model.ErrorText
+import com.tamamusic.domain.model.PlaybackIOException
+import com.tamamusic.domain.model.ResolvedStream
+import com.tamamusic.domain.model.StreamPlaybackException
+import com.tamamusic.domain.model.toUserMessage
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+
+@UnstableApi
+class TrackDataSourceFactory(
+    private val streamProvider: StreamProvider,
+    private val httpClient: HttpClient,
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource = TrackDataSource(streamProvider, httpClient)
+}
+
+/**
+ * Resolves `tamamusic://stream/<videoId>` right before playback, so signed URLs
+ * never need to be stored in the media queue and can always be refreshed.
+ */
+@UnstableApi
+internal class TrackDataSource(
+    private val streamProvider: StreamProvider,
+    private val httpClient: HttpClient,
+) : BaseDataSource(/* isNetwork = */ true) {
+
+    private var upstream: DataSource? = null
+    private var openedUri: Uri? = null
+    private var bytesRemaining = C.LENGTH_UNSET.toLong()
+
+    override fun open(dataSpec: DataSpec): Long {
+        transferInitializing(dataSpec)
+        val videoId = dataSpec.uri.lastPathSegment?.takeIf { it.isNotBlank() }
+            ?: throw PlaybackIOException(ErrorText.GENERIC)
+
+        val resolved = try {
+            runBlocking {
+                withTimeout(RESOLVE_TIMEOUT_MS) {
+                    streamProvider.resolve(videoId)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (cancelled is TimeoutCancellationException) {
+                throw PlaybackIOException("Waktu habis saat menyiapkan lagu.", cancelled)
+            }
+            throw PlaybackIOException("Penyiapan lagu dibatalkan.", cancelled)
+        } catch (error: StreamPlaybackException) {
+            throw PlaybackIOException(error.message ?: ErrorText.UNAVAILABLE, error)
+        } catch (error: Throwable) {
+            throw PlaybackIOException(error.toUserMessage(), error)
+        }
+
+        val source: DataSource = when (resolved) {
+            is ResolvedStream.Direct -> {
+                val httpDataSource = DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(resolved.headers)
+                    .setConnectTimeoutMs(20_000)
+                    .setReadTimeoutMs(25_000)
+                    .setAllowCrossProtocolRedirects(true)
+                    .createDataSource()
+
+                val directSpec = dataSpec.buildUpon()
+                    .setUri(resolved.url.toUri())
+                    .build()
+
+                try {
+                    bytesRemaining = httpDataSource.open(directSpec)
+                } catch (error: Throwable) {
+                    httpDataSource.close()
+                    throw PlaybackIOException(error.toUserMessage(), error)
+                }
+                httpDataSource
+            }
+
+            is ResolvedStream.Sabr -> {
+                val sabrDataSource = SabrAudioDataSource(
+                    httpClient = httpClient,
+                    stream = resolved,
+                    uri = dataSpec.uri,
+                )
+                try {
+                    bytesRemaining = sabrDataSource.open(dataSpec)
+                } catch (error: Throwable) {
+                    sabrDataSource.close()
+                    throw PlaybackIOException(error.toUserMessage(), error)
+                }
+                sabrDataSource
+            }
+        }
+
+        upstream = source
+        openedUri = dataSpec.uri
+        transferStarted(dataSpec)
+        return bytesRemaining
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+
+        val source = upstream ?: throw IOException("Sumber audio belum dibuka.")
+        val read = source.read(buffer, offset, length)
+        if (read == C.RESULT_END_OF_INPUT) {
+            bytesRemaining = 0L
+            return C.RESULT_END_OF_INPUT
+        }
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            bytesRemaining -= read.toLong()
+        }
+        bytesTransferred(read)
+        return read
+    }
+
+    override fun getUri(): Uri? = openedUri
+
+    override fun close() {
+        upstream?.close()
+        upstream = null
+        if (openedUri != null) {
+            openedUri = null
+            bytesRemaining = 0L
+            transferEnded()
+        }
+    }
+
+    private companion object {
+        const val RESOLVE_TIMEOUT_MS = 45_000L
+    }
+}
