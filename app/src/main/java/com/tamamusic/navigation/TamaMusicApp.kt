@@ -149,6 +149,7 @@ fun TamaMusicApp(container: AppContainer) {
     val playbackPositionState = rememberSmoothedPlaybackPosition(
         positionMs = playerState.positionMs,
         isPlaying = playerState.isPlaying,
+        isBuffering = playerState.isBuffering,
         playbackSpeed = playerState.playbackSpeed,
         trackId = playerState.currentTrack?.id,
         durationMs = playerState.durationMs,

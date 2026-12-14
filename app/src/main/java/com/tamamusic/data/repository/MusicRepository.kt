@@ -1,7 +1,9 @@
 package com.tamamusic.data.repository
 
+import android.util.Log
 import com.metrolist.innertubex.pages.AlbumItem
 import com.metrolist.innertubex.pages.ArtistItem
+import com.metrolist.innertubex.pages.PlaylistItem
 import com.metrolist.innertubex.pages.SongItem
 import com.tamamusic.data.local.HomeCacheStore
 import com.tamamusic.data.local.ListeningHistoryStore
@@ -14,6 +16,7 @@ import com.tamamusic.domain.model.ArtistDetail
 import com.tamamusic.domain.model.ArtistDetailSection
 import com.tamamusic.domain.model.ArtistPreview
 import com.tamamusic.domain.model.ArtistSeed
+import com.tamamusic.domain.model.ChartRegion
 import com.tamamusic.domain.model.ErrorText
 import com.tamamusic.domain.model.HomeSection
 import com.tamamusic.domain.model.HomeSectionKind
@@ -147,10 +150,12 @@ class InnerTubeMusicRepository(
             } else {
                 emptyList()
             }
+            val chartDeferred = async { runCatching { chartSections() }.getOrDefault(emptyList()) }
 
             FetchedHomeExtras(
                 moodSections = moodDeferred.awaitAll().filterNotNull(),
                 personalizedSections = artistDeferred.awaitAll().filterNotNull(),
+                chartSections = chartDeferred.await(),
                 relatedTracks = demoteOverplayed(
                     diversify(relatedDeferred.awaitAll().flatten().distinctBy { it.id }.take(24), 3),
                     profile,
@@ -163,6 +168,7 @@ class InnerTubeMusicRepository(
         }
 
         val sections = mutableListOf<HomeSection>()
+        sections += fetched.chartSections
         if (profile.hasHistory) {
             sections += fetched.personalizedSections
             if (fetched.relatedTracks.isNotEmpty()) {
@@ -187,7 +193,15 @@ class InnerTubeMusicRepository(
         sections += fetched.moodSections
 
         val cleanedSections = sections
-            .map { section -> section.copy(tracks = section.tracks.filterNot { profile.isDisliked(it) }) }
+            .map { section ->
+                if (section.kind == HomeSectionKind.CHART) {
+                    // Official rankings stay intact; hiding individual rows
+                    // would silently renumber the chart.
+                    section
+                } else {
+                    section.copy(tracks = section.tracks.filterNot { profile.isDisliked(it) })
+                }
+            }
             .filter { it.tracks.isNotEmpty() }
             .toMutableList()
         cleanedSections.forEach { addToPool(it.tracks) }
@@ -419,9 +433,69 @@ class InnerTubeMusicRepository(
     private data class FetchedHomeExtras(
         val moodSections: List<HomeSection>,
         val personalizedSections: List<HomeSection>,
+        val chartSections: List<HomeSection>,
         val relatedTracks: List<Track>,
         val similarTracks: List<Track>,
     )
+
+    /**
+     * Official YouTube Charts playlists. Resolved through search on every
+     * refresh so we never hardcode songs, then expanded with the real playlist
+     * page. If search is blocked/rate-limited on the device we fall back to the
+     * known official playlist ids (containers only, never song data), so the
+     * chart sections stay available. Failure is non-fatal either way.
+     */
+    private suspend fun chartSections(): List<HomeSection> = coroutineScope {
+        CHART_REQUESTS.map { (region, query, title) ->
+            async { chartSection(region, query, title) }
+        }.awaitAll().filterNotNull()
+    }
+
+    private suspend fun chartSection(
+        region: ChartRegion,
+        query: String,
+        title: String,
+    ): HomeSection? {
+        val searched = runCatching { client.searchPlaylists(query) }
+            .onFailure { Log.w(TAG, "Chart search failed for $region", it) }
+            .getOrNull()
+            ?.items
+            ?.filterIsInstance<PlaylistItem>()
+            ?.let { playlists ->
+                playlists.firstOrNull { item ->
+                    item.title.contains(query, ignoreCase = true) &&
+                        item.author?.name?.contains("YouTube Charts", ignoreCase = true) == true
+                } ?: playlists.firstOrNull { it.title.contains(query, ignoreCase = true) }
+            }
+
+        val candidates = listOfNotNull(searched?.playlistId, FALLBACK_CHART_PLAYLISTS[region])
+            .distinct()
+        for (playlistId in candidates) {
+            val page = runCatching { client.playlistPage(playlistId) }
+                .onFailure { Log.w(TAG, "Chart page failed for $region", it) }
+                .getOrNull()
+                ?: continue
+            val tracks = page.items.items
+                .filterIsInstance<SongItem>()
+                .map { it.toTrack() }
+                .distinctBy { it.id }
+                .take(100)
+            if (tracks.size < MIN_CHART_TRACKS) continue
+
+            return HomeSection(
+                title = title,
+                tracks = tracks,
+                kind = HomeSectionKind.CHART,
+                eyebrow = "YouTube Charts",
+                subtitle = "${tracks.size} lagu",
+                artworkUrl = page.playlist.thumbnail?.takeIf { it.isNotBlank() }
+                    ?: tracks.first().artworkUrl,
+                chartRegion = region,
+            )
+        }
+        Log.w(TAG, "No chart data available for $region")
+        return null
+    }
 
     private suspend fun moodSection(title: String, params: String, profile: TasteProfile): HomeSection? {
         if (params.isBlank()) return null
@@ -601,7 +675,20 @@ class InnerTubeMusicRepository(
 }
 
 private const val MIN_HOME_TRACKS = 34
+private const val MIN_CHART_TRACKS = 20
 private const val DEFAULT_CALL_TIMEOUT_MS = 12_000L
+private const val TAG = "TamaMusicHome"
+
+private val CHART_REQUESTS = listOf(
+    Triple(ChartRegion.GLOBAL, "Top 100 Songs Global", "Top Global"),
+    Triple(ChartRegion.INDONESIA, "Top 100 Songs Indonesia", "Top Indonesia"),
+)
+
+/** Official YouTube Charts containers; used only if search fails. */
+private val FALLBACK_CHART_PLAYLISTS = mapOf(
+    ChartRegion.GLOBAL to "PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i",
+    ChartRegion.INDONESIA to "PL4fGSI1pDJn5ObxTlEPlkkornHXUiKX1z",
+)
 
 private suspend fun <T> safeCall(block: suspend () -> T): T? =
     try {

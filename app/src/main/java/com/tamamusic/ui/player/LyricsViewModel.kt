@@ -100,6 +100,10 @@ class LyricsViewModel(
         viewModelScope.launch { store.resetOffset(request.trackId) }
     }
 
+    fun setAutoScrollEnabled(enabled: Boolean) {
+        viewModelScope.launch { store.setAutoScrollEnabled(enabled) }
+    }
+
     companion object {
         fun factory(
             manager: LyricsManager,

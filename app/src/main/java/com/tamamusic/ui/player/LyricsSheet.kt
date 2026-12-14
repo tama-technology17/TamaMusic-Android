@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,8 +62,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,6 +105,7 @@ import com.tamamusic.domain.model.LyricsSyncLevel
 import com.tamamusic.domain.model.Track
 import com.tamamusic.ui.components.RetryButton
 import com.tamamusic.ui.components.TrackArtwork
+import com.tamamusic.ui.components.rememberArtworkColor
 import com.tamamusic.ui.theme.Cream
 import com.tamamusic.ui.theme.Gold
 import com.tamamusic.ui.theme.Hairline
@@ -166,15 +167,17 @@ fun LyricsFullScreen(
         }
     }
 
-    val backgroundModel = remember(track.artworkUrl, track.id, activityContext) {
+    val backgroundModel = remember(track.artworkUrl, preferences.backgroundBlur, activityContext) {
         track.artworkUrl?.let { url ->
+            val targetPx = preferences.backgroundBlur.artworkPx
             ImageRequest.Builder(activityContext)
-                .data(ArtworkUrl.upgraded(url, 1024))
-                .size(1024)
+                .data(ArtworkUrl.upgraded(url, targetPx))
+                .size(targetPx)
                 .crossfade(true)
                 .build()
         }
     }
+    val dominantColor = rememberArtworkColor(track.artworkUrl)
 
     Box(
         modifier = modifier
@@ -189,27 +192,33 @@ fun LyricsFullScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = 1.15f
-                        scaleY = 1.15f
-                    }
-                    .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Modifier.blur(28.dp)
-                        } else {
-                            Modifier
-                        },
-                    ),
+                        scaleX = 1.25f
+                        scaleY = 1.25f
+                        alpha = 0.62f
+                    },
             )
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            dominantColor.copy(alpha = 0.55f),
+                            Ink.copy(alpha = 0.92f),
+                        ),
+                    ),
+                ),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
                     Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.42f),
-                        0.32f to Color.Black.copy(alpha = 0.60f),
-                        0.68f to Color.Black.copy(alpha = 0.74f),
-                        1f to Color.Black.copy(alpha = 0.92f),
+                        0f to Color.Black.copy(alpha = 0.22f),
+                        0.30f to Color.Black.copy(alpha = 0.42f),
+                        0.60f to Color.Black.copy(alpha = 0.66f),
+                        1f to Color.Black.copy(alpha = 0.90f),
                     ),
                 ),
         )
@@ -228,7 +237,7 @@ fun LyricsFullScreen(
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(
                         painter = painterResource(R.drawable.ic_chevron_down),
-                        contentDescription = stringResource(R.string.player_close),
+                        contentDescription = stringResource(R.string.lyrics_back_to_player),
                         tint = Cream,
                         modifier = Modifier.size(24.dp),
                     )
@@ -236,11 +245,12 @@ fun LyricsFullScreen(
                 Spacer(modifier = Modifier.width(4.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.player_lyrics_title),
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = Cream,
+                        text = stringResource(R.string.lyrics_pane_now_playing),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Gold,
+                        letterSpacing = 1.sp,
                     )
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = "${track.title} \u00b7 ${track.artist}",
                         style = MaterialTheme.typography.bodySmall,
@@ -326,10 +336,14 @@ fun LyricsFullScreen(
                 is LyricsUiState.Ready -> {
                     LyricsControls(
                         offsetMs = offsetMs,
+                        autoScroll = preferences.autoScrollEnabled,
                         onOffsetMinus = { viewModel.addOffset(-500L) },
                         onOffsetPlus = { viewModel.addOffset(500L) },
                         onResetOffset = { viewModel.resetOffset() },
                         onReload = { viewModel.load(forceRefresh = true) },
+                        onToggleAutoScroll = {
+                            viewModel.setAutoScrollEnabled(!preferences.autoScrollEnabled)
+                        },
                     )
                     Spacer(Modifier.height(10.dp))
                     Box(
@@ -342,6 +356,8 @@ fun LyricsFullScreen(
                             positionState = positionState,
                             offsetMs = offsetMs,
                             reduceMotion = reduceMotion,
+                            autoScrollPreference = preferences.autoScrollEnabled,
+                            onAutoScrollPreferenceChange = viewModel::setAutoScrollEnabled,
                             onSeek = onSeek,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -427,10 +443,12 @@ fun LyricsFullScreen(
 @Composable
 private fun LyricsControls(
     offsetMs: Long,
+    autoScroll: Boolean,
     onOffsetMinus: () -> Unit,
     onOffsetPlus: () -> Unit,
     onResetOffset: () -> Unit,
     onReload: () -> Unit,
+    onToggleAutoScroll: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -447,6 +465,16 @@ private fun LyricsControls(
         }
         OffsetChip(label = "+0,5", onClick = onOffsetPlus)
         Spacer(modifier = Modifier.weight(1f))
+        IconButton(onClick = onToggleAutoScroll, modifier = Modifier.size(48.dp)) {
+            Icon(
+                painter = painterResource(R.drawable.ic_locate),
+                contentDescription = stringResource(
+                    if (autoScroll) R.string.lyrics_auto_scroll_on else R.string.lyrics_auto_scroll_off,
+                ),
+                tint = if (autoScroll) Gold else Cream.copy(alpha = 0.55f),
+                modifier = Modifier.size(21.dp),
+            )
+        }
         IconButton(onClick = onReload, modifier = Modifier.size(48.dp)) {
             Icon(
                 painter = painterResource(R.drawable.ic_refresh),
@@ -530,6 +558,8 @@ private fun SyncedLyricsList(
     positionState: State<Long>,
     offsetMs: Long,
     reduceMotion: Boolean,
+    autoScrollPreference: Boolean,
+    onAutoScrollPreferenceChange: (Boolean) -> Unit,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -551,61 +581,72 @@ private fun SyncedLyricsList(
         items
     }
 
-    val activeDisplayIndex by remember(document, displayItems, positionState, offsetMs) {
-        androidx.compose.runtime.derivedStateOf {
-            val position = positionState.value + offsetMs
-            var active = -1
-            displayItems.forEachIndexed { displayIndex, item ->
-                val started = when (item) {
-                    is LyricsDisplayItem.BreakItem -> position >= item.startMs.toLong()
-                    is LyricsDisplayItem.LineItem -> {
-                        val start = item.line.startMs
-                        start != null && position >= start.toLong()
-                    }
-                }
-                if (started) active = displayIndex
+    // Precompute start times once per document. Untimed slots use
+    // Long.MAX_VALUE so they can never become the active line.
+    val startTimesMs = remember(displayItems) {
+        LongArray(displayItems.size) { index ->
+            when (val item = displayItems[index]) {
+                is LyricsDisplayItem.BreakItem -> item.startMs.toLong()
+                is LyricsDisplayItem.LineItem -> item.line.startMs?.toLong() ?: Long.MAX_VALUE
             }
-            active
+        }
+    }
+
+    val activeDisplayIndex by remember(startTimesMs, positionState, offsetMs) {
+        androidx.compose.runtime.derivedStateOf {
+            LyricsPositioning.activeIndex(startTimesMs, positionState.value + offsetMs)
         }
     }
 
     val listState = rememberLazyListState()
-    var autoScroll by remember(document.trackId, document.providerId) { mutableStateOf(true) }
+    var followPosition by remember(document.trackId, document.providerId) {
+        mutableStateOf(autoScrollPreference)
+    }
     var resumeAtMs by remember(document.trackId, document.providerId) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(autoScrollPreference) {
+        followPosition = autoScrollPreference
+        resumeAtMs = 0L
+    }
 
     LaunchedEffect(listState.interactionSource) {
         listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) {
-                autoScroll = false
-                resumeAtMs = SystemClock.elapsedRealtime() + 3_000L
+            if (interaction is DragInteraction.Start && autoScrollPreference) {
+                followPosition = false
+                resumeAtMs = SystemClock.elapsedRealtime() + 3_500L
             }
         }
     }
 
-    LaunchedEffect(isSynced, autoScroll, resumeAtMs) {
-        if (isSynced && !autoScroll && resumeAtMs > 0L) {
+    LaunchedEffect(followPosition, resumeAtMs, autoScrollPreference) {
+        if (!autoScrollPreference) return@LaunchedEffect
+        if (!followPosition && resumeAtMs > 0L) {
             while (SystemClock.elapsedRealtime() < resumeAtMs) {
                 delay(120L)
             }
-            autoScroll = true
+            followPosition = true
+            resumeAtMs = 0L
         }
     }
 
     var previousActiveDisplayIndex by remember(document.trackId) { mutableStateOf(-1) }
-    LaunchedEffect(activeDisplayIndex, autoScroll) {
-        if (!isSynced || !autoScroll || activeDisplayIndex < 0) return@LaunchedEffect
-        val distance = abs(activeDisplayIndex - previousActiveDisplayIndex)
-        if (previousActiveDisplayIndex >= 0 && distance > 1) {
-            delay((distance * 40L).coerceAtMost(180L))
-        }
+    LaunchedEffect(activeDisplayIndex, followPosition, isSynced) {
+        if (!isSynced || !followPosition || activeDisplayIndex < 0) return@LaunchedEffect
+        val previous = previousActiveDisplayIndex
         previousActiveDisplayIndex = activeDisplayIndex
+        val distance = if (previous >= 0) abs(activeDisplayIndex - previous) else Int.MAX_VALUE
         val viewportHeight = listState.layoutInfo.viewportSize.height
-        val scrollOffset = if (viewportHeight > 0) -(viewportHeight * 0.3f).toInt() else -180
-        if (reduceMotion) {
-            listState.scrollToItem(activeDisplayIndex, scrollOffset)
-        } else {
-            // Default LazyList scroll animation is spring-based.
-            listState.animateScrollToItem(activeDisplayIndex, scrollOffset)
+        val anchorOffset = if (viewportHeight > 0) -(viewportHeight * 0.34f).toInt() else -220
+        when {
+            reduceMotion || previous < 0 || distance > 8 -> {
+                listState.scrollToItem(activeDisplayIndex, anchorOffset)
+            }
+            else -> {
+                // LazyList's animateScrollToItem uses a soft spring internally;
+                // the effect is cancelled automatically when the active line
+                // changes again, so no stale scroll job builds up.
+                listState.animateScrollToItem(activeDisplayIndex, anchorOffset)
+            }
         }
     }
 
@@ -613,7 +654,7 @@ private fun SyncedLyricsList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 26.dp),
         ) {
             itemsIndexed(
                 items = displayItems,
@@ -640,16 +681,25 @@ private fun SyncedLyricsList(
                         val targetAlpha = when {
                             !isSynced -> 0.9f
                             isActiveLine -> 1f
-                            distance == 1 -> 0.72f
+                            distance == 1 -> 0.74f
                             distance == 2 -> 0.52f
-                            else -> 0.35f
+                            else -> 0.32f
                         }
-                        val animatedScale by animateFloatAsState(
-                            targetValue = if (isActiveLine) 1f else 0.92f,
+                        val animatedAlpha by animateFloatAsState(
+                            targetValue = targetAlpha,
                             animationSpec = if (reduceMotion) {
-                                androidx.compose.animation.core.tween(0)
+                                tween(durationMillis = 0)
                             } else {
-                                spring(dampingRatio = 1f, stiffness = 320f)
+                                tween(durationMillis = 240)
+                            },
+                            label = "lyric-line-alpha",
+                        )
+                        val animatedScale by animateFloatAsState(
+                            targetValue = if (isActiveLine) 1f else 0.97f,
+                            animationSpec = if (reduceMotion) {
+                                tween(durationMillis = 0)
+                            } else {
+                                spring(dampingRatio = 1f, stiffness = 350f)
                             },
                             label = "lyric-line-scale",
                         )
@@ -665,24 +715,15 @@ private fun SyncedLyricsList(
                         val startMs = line.startMs
                         val useWordFill = isSynced && line.words.isNotEmpty() &&
                             (level == LyricsSyncLevel.WORD || level == LyricsSyncLevel.SYLLABLE)
-                        val blurModifier = if (
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            isSynced && autoScroll && !reduceMotion && distance > 2
-                        ) {
-                            Modifier.blur(4.dp)
-                        } else {
-                            Modifier
-                        }
 
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(blurModifier)
                                 .graphicsLayer {
-                                    scaleX = animatedScale * if (pressed) 0.98f else 1f
-                                    scaleY = animatedScale * if (pressed) 0.98f else 1f
+                                    scaleX = animatedScale * if (pressed) 0.985f else 1f
+                                    scaleY = animatedScale * if (pressed) 0.985f else 1f
                                     transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
-                                    alpha = targetAlpha
+                                    alpha = animatedAlpha
                                 }
                                 .clickable(
                                     interactionSource = interactionSource,
@@ -692,7 +733,9 @@ private fun SyncedLyricsList(
                                     val start = startMs ?: 0
                                     onSeek((start.toLong() - offsetMs).coerceAtLeast(0L))
                                 }
-                                .padding(horizontal = 4.dp, vertical = if (isActiveLine) 10.dp else 7.dp),
+                                // Constant padding keeps the list from shifting
+                                // when the active line changes.
+                                .padding(horizontal = 4.dp, vertical = 11.dp),
                         ) {
                             when {
                                 useWordFill -> KaraokeWordText(
@@ -714,11 +757,7 @@ private fun SyncedLyricsList(
 
                                 else -> Text(
                                     text = line.text.ifBlank { " " },
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = 21.sp,
-                                        lineHeight = 28.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
+                                    style = lyricTextStyle(),
                                     color = Cream.copy(alpha = 0.9f),
                                 )
                             }
@@ -728,9 +767,12 @@ private fun SyncedLyricsList(
             }
         }
 
-        if (isSynced && !autoScroll) {
+        if (isSynced && autoScrollPreference && !followPosition) {
             Surface(
-                onClick = { autoScroll = true },
+                onClick = {
+                    followPosition = true
+                    resumeAtMs = 0L
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 10.dp),
@@ -748,6 +790,15 @@ private fun SyncedLyricsList(
         }
     }
 }
+
+@Composable
+private fun lyricTextStyle() = MaterialTheme.typography.bodyLarge.copy(
+    fontSize = 20.sp,
+    lineHeight = 30.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 0.sp,
+)
+
 
 private data class KaraokeSegment(
     val text: String,
@@ -789,11 +840,7 @@ private fun KaraokeWordText(
     isActiveLine: Boolean,
 ) {
     val measurer = rememberTextMeasurer()
-    val textStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 21.sp,
-        lineHeight = 28.sp,
-        fontWeight = FontWeight.Bold,
-    )
+    val textStyle = lyricTextStyle()
     val density = androidx.compose.ui.platform.LocalDensity.current
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -856,7 +903,6 @@ private fun KaraokeWordText(
                             var x = 0f
                             val baseY = topPadPx + lineIndex * lineHeightPx
                             segments.forEach { segment ->
-                                val width = segment.layout.size.width.toFloat()
                                 val duration = (segment.endMs - segment.startMs).coerceAtLeast(1)
                                 val progress = if (reduceMotion) {
                                     if (position >= segment.endMs) 1f else 0f
@@ -864,29 +910,28 @@ private fun KaraokeWordText(
                                     ((position - segment.startMs).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                                 }
                                 val active = position in segment.startMs..segment.endMs
-                                val sung = position >= segment.endMs
                                 val lift = if (syllableLevel && isActiveLine && !reduceMotion && active) {
-                                    -(sin(PI * progress.toDouble()) * 2.dp.toPx()).toFloat()
+                                    -(sin(PI * progress.toDouble()) * 1.5.dp.toPx()).toFloat()
                                 } else {
                                     0f
                                 }
                                 val y = baseY + lift
-                                val baseColor = when {
-                                    sung -> Cream.copy(alpha = if (isActiveLine) 0.96f else 0.78f)
-                                    else -> Cream.copy(alpha = 0.62f)
+                                // Smooth colour interpolation instead of a hard
+                                // clip edge: each word/syllable fades from the
+                                // dim base colour into gold over its own
+                                // timestamp window.
+                                val baseColor = if (!isActiveLine) {
+                                    Cream.copy(alpha = 0.72f)
+                                } else {
+                                    val eased = progress * progress * (3f - 2f * progress)
+                                    lerp(
+                                        Cream.copy(alpha = 0.56f),
+                                        Gold,
+                                        eased,
+                                    )
                                 }
                                 drawText(segment.layout, topLeft = Offset(x, y), color = baseColor)
-                                if (isActiveLine && progress > 0f && progress < 1f) {
-                                    clipRect(
-                                        left = x,
-                                        right = x + width * progress,
-                                        top = y - 2.dp.toPx(),
-                                        bottom = y + segment.layout.size.height.toFloat() + 2.dp.toPx(),
-                                    ) {
-                                        drawText(segment.layout, topLeft = Offset(x, y), color = Gold)
-                                    }
-                                }
-                                x += width
+                                x += segment.layout.size.width.toFloat()
                             }
                         }
                     }
@@ -904,11 +949,7 @@ private fun LineSweepText(
     reduceMotion: Boolean,
 ) {
     val measurer = rememberTextMeasurer()
-    val textStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 21.sp,
-        lineHeight = 28.sp,
-        fontWeight = FontWeight.Bold,
-    )
+    val textStyle = lyricTextStyle()
     val density = androidx.compose.ui.platform.LocalDensity.current
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -983,22 +1024,25 @@ private fun BreakDots(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(36.dp)
+            .height(30.dp)
+            .padding(horizontal = 4.dp)
             .drawWithCache {
                 onDrawBehind {
                     val position = positionState.value + offsetMs
                     val total = (endMs - startMs).coerceAtLeast(1)
                     val overall = ((position - startMs).toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    val centerX = size.width / 2f
                     val centerY = size.height / 2f
                     for (index in 0..2) {
                         val segmentProgress = (overall * 3f - index).coerceIn(0f, 1f)
-                        val breathing = 0.8f + 0.2f * sin(position / 280.0 + index).toFloat()
-                        val alpha = (0.25f + 0.6f * segmentProgress) * breathing
+                        val alpha = 0.18f + 0.62f * segmentProgress
                         drawCircle(
-                            color = if (segmentProgress > 0f) Gold.copy(alpha = alpha) else Muted.copy(alpha = alpha),
-                            radius = 5.dp.toPx(),
-                            center = Offset(centerX + (index - 1) * 30.dp.toPx(), centerY),
+                            color = if (segmentProgress > 0f) {
+                                Gold.copy(alpha = alpha)
+                            } else {
+                                Muted.copy(alpha = 0.28f)
+                            },
+                            radius = 2.5.dp.toPx(),
+                            center = Offset(6.dp.toPx() + index * 14.dp.toPx(), centerY),
                         )
                     }
                 }

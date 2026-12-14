@@ -136,6 +136,35 @@
     <string name="player_overflow_menu">Menu pemutar</string>
     <string name="lyrics_level_plain">Tanpa sinkronisasi</string>
     <string name="lyrics_provider_unavailable">Tidak tersedia</string>
+    <string name="lyrics_background_title">Latar lirik</string>
+    <string name="lyrics_background_body">Tingkat blur gambar lagu di halaman lirik. Tingkat rendah lebih ringan untuk perangkat RAM kecil.</string>
+    <string name="lyrics_background_off">Tajam</string>
+    <string name="lyrics_background_low">Ringan</string>
+    <string name="lyrics_background_medium">Sedang</string>
+    <string name="lyrics_background_high">Tinggi</string>
+    <string name="lyrics_auto_scroll_title">Gulir otomatis lirik</string>
+    <string name="lyrics_auto_scroll_body">Ikuti baris yang sedang dinyanyikan. Bisa dimatikan sementara dengan menggulir manual.</string>
+    <string name="lyrics_auto_scroll_toggle">Gulir otomatis</string>
+    <string name="lyrics_auto_scroll_on">Gulir otomatis aktif</string>
+    <string name="lyrics_auto_scroll_off">Gulir otomatis nonaktif</string>
+    <string name="lyrics_back_to_player">Kembali ke Now Playing</string>
+    <string name="lyrics_pane_now_playing">Now Playing</string>
+    <string name="lyrics_pause_hint">Lirik dijeda</string>
+    <string name="lyrics_empty_state">Belum ada lirik yang cocok untuk lagu ini.</string>
+    <string name="home_chart_global">Top Global</string>
+    <string name="home_chart_indonesia">Top Indonesia</string>
+    <string name="home_chart_global_eyebrow">Tangga lagu dunia</string>
+    <string name="home_chart_indonesia_eyebrow">Tangga lagu Indonesia</string>
+    <string name="home_chart_source">YouTube Charts</string>
+    <string name="home_chart_hero_badge">Puncak tangga lagu</string>
+    <string name="home_chart_play">Putar tangga lagu</string>
+    <string name="home_chart_rank">Peringkat %1$d</string>
+    <string name="home_continue_title">Terus dengarkan</string>
+    <string name="home_continue_subtitle">Lagu yang terakhir kamu dengar</string>
+    <string name="home_section_play_all">Putar semua</string>
+    <string name="home_section_shuffle">Putar acak bagian ini</string>
+    <string name="home_songs_count">%1$d lagu</string>
+    <string name="home_hero_trending_subtitle">%1$d lagu · %2$s</string>
 
     <string name="notification_channel_name">Pemutaran musik</string>
 </resources>

@@ -26,6 +26,12 @@ enum class HomeSectionKind {
     PERSONALIZED,
     ALBUM,
     ARTIST,
+    CHART,
+}
+
+enum class ChartRegion {
+    GLOBAL,
+    INDONESIA,
 }
 
 data class HomeSection(
@@ -37,4 +43,5 @@ data class HomeSection(
     val albumId: String? = null,
     val artistId: String? = null,
     val artworkUrl: String? = null,
+    val chartRegion: ChartRegion? = null,
 )

@@ -22,6 +22,18 @@ enum class LyricsMode {
     MANUAL,
 }
 
+/**
+ * Background blur strength for the full-screen lyrics view. The value maps to
+ * the decoded artwork size: a tiny bitmap scaled up produces a soft, cheap blur
+ * without a full-screen RenderEffect (which is expensive on 4 GB devices).
+ */
+enum class LyricsBackgroundBlur(val artworkPx: Int) {
+    OFF(512),
+    LOW(192),
+    MEDIUM(96),
+    HIGH(48),
+}
+
 data class LyricsPreferences(
     val mode: LyricsMode = LyricsMode.AUTO,
     val defaultProviderId: String? = null,
@@ -30,6 +42,8 @@ data class LyricsPreferences(
     val allowFallbackWhenManual: Boolean = true,
     val perTrackOverrides: Map<String, String> = emptyMap(),
     val perTrackOffsetsMs: Map<String, Long> = emptyMap(),
+    val backgroundBlur: LyricsBackgroundBlur = LyricsBackgroundBlur.MEDIUM,
+    val autoScrollEnabled: Boolean = true,
     val clientId: String = "",
 )
 
@@ -133,6 +147,14 @@ class LyricsStore(context: Context) {
         }
     }
 
+    suspend fun setBackgroundBlur(blur: LyricsBackgroundBlur) {
+        updatePreferences { it.copy(backgroundBlur = blur) }
+    }
+
+    suspend fun setAutoScrollEnabled(enabled: Boolean) {
+        updatePreferences { it.copy(autoScrollEnabled = enabled) }
+    }
+
     private fun encodePreferences(preferences: LyricsPreferences): String {
         val overrides = JSONObject()
         preferences.perTrackOverrides.forEach { (trackId, providerId) -> overrides.put(trackId, providerId) }
@@ -146,6 +168,8 @@ class LyricsStore(context: Context) {
             .put("allowFallbackWhenManual", preferences.allowFallbackWhenManual)
             .put("overrides", overrides)
             .put("offsets", offsets)
+            .put("backgroundBlur", preferences.backgroundBlur.name)
+            .put("autoScrollEnabled", preferences.autoScrollEnabled)
             .put("clientId", preferences.clientId)
             .toString()
     }
@@ -191,6 +215,10 @@ class LyricsStore(context: Context) {
                 allowFallbackWhenManual = item.optBoolean("allowFallbackWhenManual", true),
                 perTrackOverrides = overrides,
                 perTrackOffsetsMs = offsets,
+                backgroundBlur = runCatching {
+                    LyricsBackgroundBlur.valueOf(item.optString("backgroundBlur", "MEDIUM"))
+                }.getOrDefault(LyricsBackgroundBlur.MEDIUM),
+                autoScrollEnabled = item.optBoolean("autoScrollEnabled", true),
                 clientId = item.optString("clientId"),
             )
         } catch (_: Exception) {

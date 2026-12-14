@@ -16,6 +16,7 @@ import com.metrolist.innertubex.pages.home
 import com.metrolist.innertubex.pages.lyrics
 import com.metrolist.innertubex.pages.moreItems
 import com.metrolist.innertubex.pages.moreSearchResults
+import com.metrolist.innertubex.pages.playlistPage
 import com.metrolist.innertubex.pages.searchPage
 import com.metrolist.innertubex.pages.syncedLyricsForVideo
 import com.metrolist.innertubex.pages.watchQueue
@@ -50,6 +51,8 @@ class InnerTubeClient {
 
     suspend fun albumPage(browseId: String) = innerTube.albumPage(browseId)
 
+    suspend fun playlistPage(playlistId: String) = innerTube.playlistPage(playlistId)
+
     suspend fun moreItems(continuation: PageContinuation) = innerTube.moreItems(continuation)
 
     suspend fun watchQueue(videoId: String) = innerTube.watchQueue(videoId = videoId)
@@ -62,6 +65,9 @@ class InnerTubeClient {
     suspend fun syncedLyricsForVideo(videoId: String) = innerTube.syncedLyricsForVideo(videoId)
 
     suspend fun search(query: String) = innerTube.searchPage(query, SearchFilter.SONGS)
+
+    suspend fun searchPlaylists(query: String) =
+        innerTube.searchPage(query, SearchFilter.FEATURED_PLAYLISTS)
 
     fun close() {
         innerTube.close()

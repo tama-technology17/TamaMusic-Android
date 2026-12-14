@@ -14,6 +14,10 @@ Coroutines/Flow.
   dengan target minimal ±34 lagu unik dari API asli. Pull-to-refresh dan tombol
   refresh manual memuat ulang rekomendasi terbaru. Kartu pilihan cepat, tombol
   acak rekomendasi, dan pintasan pencarian memudahkan mulai mendengarkan.
+  Ditambah **Top Global** dan **Top Indonesia** dari playlist resmi YouTube
+  Charts (dicari ulang saat refresh, bukan daftar lagu hardcoded), hero singkat
+  lagu peringkat 1 dunia, baris tangga lagu bernomor dengan tombol putar/acak
+  per bagian, serta rail **Terus dengarkan** dari riwayat lokal.
 - **Rekomendasi personal on-device** — riwayat dengar lokal (DataStore) dipakai
   untuk menyusun section “Karena kamu mendengarkan …”, lagu terkait, artis serupa,
   album, dan artis. Algoritma belajar dari perilaku (selesai/didengar lama/
@@ -38,18 +42,22 @@ Coroutines/Flow.
   oleh user (Otomatis sesuai urutan custom, Pilihan saya global, atau override
   per lagu), cache lokal, offset per lagu, dan atribusi sumber. Animasi
   menyesuaikan data aktual: karaoke per suku kata/kata bila tersedia, animasi
-  per baris bila hanya line-sync, dan teks statis bila plain. Termasuk
-  auto-scroll spring dengan stagger, titik jeda instrumental, mini player di
-  dalam lirik, fade tepi daftar, dan layar tetap menyala. Lirik kini tampil
-  fullscreen di atas player dengan background artwork lagu (blur + overlay
-  gelap), dan renderer karaoke membungkus kata/suku kata ke baris berikutnya
-  agar baris panjang tidak terpotong. Provider yang
+  per baris bila hanya line-sync, dan teks statis bila plain. Posisi aktif
+  dicari dengan binary search dari jam Media3 yang diinterpolasi per frame,
+  jadi seek/pause/ganti lagu langsung mengikuti tanpa timer terpisah. Auto-scroll
+  memakai spring dan berhenti sementara saat digulir manual (aktif lagi otomatis
+  atau lewat tombol), plus toggle di Pengaturan. Lirik tampil fullscreen di atas
+  player dengan latar artwork lagu yang dikecilkan lalu diskalakan (blur murah,
+  tanpa RenderEffect per frame), tint warna dominan, dan tingkat blur yang bisa
+  dipilih (Tajam/Ringan/Sedang/Tinggi). Renderer karaoke membungkus kata/suku
+  kata ke baris berikutnya agar baris panjang tidak terpotong. Provider yang
   terverifikasi: Better Lyrics, Unison, LiriQo, LRC.RED, LRCLIB, lyrics.ovh,
   dan InnerTubeX. SimpMusic dan Lyrically saat ini tampil nonaktif karena
   endpoint publiknya mengembalikan 403. InnerTubeX synced lyrics menjadi
-  fallback terakhir, diikuti plain lyrics InnerTubeX. Parser TTML/LRC memakai
-  Accompanist Lyrics Core (Apache-2.0); renderer karaoke dibuat di Compose
-  Material 3 (AMLL Compose tidak dipakai karena berlisensi AGPL).
+  fallback terakhir, diikuti plain lyrics InnerTubeX. Parser TTML/LRC berjalan
+  di `Dispatchers.Default` dan memakai Accompanist Lyrics Core (Apache-2.0);
+  renderer karaoke dibuat di Compose Material 3 (AMLL Compose tidak dipakai
+  karena berlisensi AGPL).
 - **Cache Beranda offline** — payload Beranda terakhir disimpan lokal dan tetap
   ditampilkan bila jaringan gagal; hanya metadatanya, bukan file audio.
 - **Pencarian** — pencarian lagu dengan debounce 450 ms, status memuat, kosong,
@@ -62,6 +70,8 @@ Coroutines/Flow.
   (play/pause/next/prev) lewat Media3.
 - **Tema gelap premium** — near-black `#0A090C` dengan aksen emas `#F2C879`,
   tipografi Manrope + Instrument Serif, kartu membulat, transisi sederhana.
+  Seluruh ikon memakai set garis **Lucide** (24dp, stroke 2dp, ujung membulat)
+  sebagai `ImageVector` lokal, tanpa dependensi ikon tambahan.
 
 ## Arsitektur
 
@@ -179,6 +189,8 @@ distribusi. Ukuran APK debug terakhir ±23 MB.
   nonaktif di pemilih sumber, bukan dipanggil secara paksa.
 - InnerTubeX berlisensi GPL-3.0. Bila APK dibagikan, kewajiban lisensi GPL-3.0
   berlaku untuk karya turunan ini. Kode sumber disediakan di repositori ini.
+- Ikon Lucide berlisensi ISC. Path data disalin ke resource vektor lokal dengan
+  catatan lisensi di setiap file.
 
 ## Checklist uji manual di perangkat
 

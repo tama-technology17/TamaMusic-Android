@@ -7,12 +7,16 @@ import com.tamamusic.data.local.ListeningHistoryStore
 import com.tamamusic.data.repository.MusicRepository
 import com.tamamusic.domain.model.AppResult
 import com.tamamusic.domain.model.HomeSection
+import com.tamamusic.domain.model.ListeningEvent
+import com.tamamusic.domain.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -28,11 +32,29 @@ sealed interface HomeUiState {
 
 class HomeViewModel(
     private val repository: MusicRepository,
-    historyStore: ListeningHistoryStore? = null,
+    private val historyStore: ListeningHistoryStore? = null,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
+
+    /**
+     * Recently played tracks, newest first, deduplicated by track id. Kept in
+     * the ViewModel so the "Terus dengarkan" rail survives navigation.
+     */
+    val continueTracks: StateFlow<List<Track>> = historyStore?.eventsFlow
+        ?.map { events ->
+            events.asReversed()
+                .distinctBy { it.trackId }
+                .take(8)
+                .map { it.toTrack() }
+        }
+        ?.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList<Track>(),
+        )
+        ?: MutableStateFlow(emptyList<Track>()).asStateFlow()
 
     @Volatile
     private var historyDirty = false
@@ -111,3 +133,14 @@ class HomeViewModel(
             }
     }
 }
+
+private fun ListeningEvent.toTrack(): Track = Track(
+    id = trackId,
+    title = title.takeIf { it.isNotBlank() } ?: "Tanpa judul",
+    artist = artist.takeIf { it.isNotBlank() } ?: "Artis tidak dikenal",
+    artistId = artistId,
+    album = album,
+    albumId = albumId,
+    artworkUrl = artworkUrl,
+    durationSeconds = durationSeconds?.takeIf { it > 0 },
+)

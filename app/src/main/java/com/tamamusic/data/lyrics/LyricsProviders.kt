@@ -18,6 +18,8 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.encodeURLPathPart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -364,14 +366,16 @@ class LyricsProviders(
         }
     }
 
-    private fun parseSyncedText(
+    private suspend fun parseSyncedText(
         content: String,
         request: LyricsRequest,
         providerId: String,
         providerName: String,
         attribution: String?,
     ): LyricsDocument? {
-        val parsed = runCatching { AutoParser().parse(content) }.getOrNull()
+        val parsed = withContext(Dispatchers.Default) {
+            runCatching { AutoParser().parse(content) }.getOrNull()
+        }
         val lines = parsed?.lines.orEmpty().mapNotNull { line ->
             when (line) {
                 is KaraokeLine -> {

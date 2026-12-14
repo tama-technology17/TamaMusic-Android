@@ -139,17 +139,52 @@ object LyricsValidator {
 
 object LyricsPositioning {
 
-    fun activeLineIndex(lines: List<LyricsLine>, positionMs: Long): Int {
-        if (lines.isEmpty()) return -1
-        var active = -1
-        for (index in lines.indices) {
-            val start = lines[index].startMs ?: continue
-            if (positionMs >= start.toLong()) {
-                active = index
+    /**
+     * Upper-bound binary search over precomputed start times (milliseconds).
+     * Untimed slots should be [Long.MAX_VALUE] so they never become active.
+     * Returns the index of the last start <= [positionMs], or -1.
+     */
+    fun activeIndex(startsMs: LongArray, positionMs: Long): Int {
+        if (startsMs.isEmpty()) return -1
+        var low = 0
+        var high = startsMs.lastIndex
+        var candidate = -1
+        while (low <= high) {
+            val mid = (low + high).ushr(1)
+            if (startsMs[mid] <= positionMs) {
+                candidate = mid
+                low = mid + 1
             } else {
-                break
+                high = mid - 1
             }
         }
-        return active
+        return candidate
+    }
+
+    /**
+     * Upper-bound binary search over the timed lines. Returns the index of the
+     * last line whose start is <= [positionMs], or -1 when the position is
+     * before the first line / the document is untimed.
+     *
+     * [lines] must be sorted by [LyricsLine.startMs] (the parser and validator
+     * guarantee this). Untimed lines are treated as "not started yet" so plain
+     * LRC documents never produce a false active line.
+     */
+    fun activeLineIndex(lines: List<LyricsLine>, positionMs: Long): Int {
+        if (lines.isEmpty()) return -1
+        var low = 0
+        var high = lines.lastIndex
+        var candidate = -1
+        while (low <= high) {
+            val mid = (low + high).ushr(1)
+            val start = lines[mid].startMs?.toLong() ?: Long.MAX_VALUE
+            if (start <= positionMs) {
+                candidate = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return candidate
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.tamamusic.domain.model.ChartRegion
 import com.tamamusic.domain.model.HomeSection
 import com.tamamusic.domain.model.HomeSectionKind
 import kotlinx.coroutines.flow.first
@@ -38,6 +39,8 @@ class HomeCacheStore(context: Context) {
                     val kind = runCatching {
                         HomeSectionKind.valueOf(item.optString("kind", "RECOMMENDATIONS"))
                     }.getOrDefault(HomeSectionKind.RECOMMENDATIONS)
+                    val chartRegion = item.optString("chartRegion").takeIf { it.isNotBlank() }
+                        ?.let { runCatching { ChartRegion.valueOf(it) }.getOrNull() }
                     add(
                         HomeSection(
                             title = item.optString("title").ifBlank { "Untukmu" },
@@ -48,6 +51,7 @@ class HomeCacheStore(context: Context) {
                             albumId = item.optStringOrNull("albumId"),
                             artistId = item.optStringOrNull("artistId"),
                             artworkUrl = item.optStringOrNull("artworkUrl"),
+                            chartRegion = chartRegion,
                         ),
                     )
                 }
@@ -73,6 +77,7 @@ class HomeCacheStore(context: Context) {
                         .put("albumId", section.albumId ?: JSONObject.NULL)
                         .put("artistId", section.artistId ?: JSONObject.NULL)
                         .put("artworkUrl", section.artworkUrl ?: JSONObject.NULL)
+                        .put("chartRegion", section.chartRegion?.name ?: JSONObject.NULL)
                         .put("tracks", tracksArray),
                 )
             }

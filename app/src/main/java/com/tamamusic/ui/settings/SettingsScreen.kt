@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.tamamusic.R
+import com.tamamusic.data.local.LyricsBackgroundBlur
 import com.tamamusic.di.AppContainer
 import com.tamamusic.ui.components.ConfirmDialog
 import com.tamamusic.ui.components.RetryButton
@@ -53,11 +55,16 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val viewModel: SettingsViewModel = viewModel(
-        factory = SettingsViewModel.factory(container.preferencesStore, container.listeningHistoryStore),
+        factory = SettingsViewModel.factory(
+            container.preferencesStore,
+            container.listeningHistoryStore,
+            container.lyricsStore,
+        ),
     )
     val personalizationEnabled by viewModel.personalizationEnabled.collectAsStateWithLifecycle()
     val explorationLevel by viewModel.explorationLevel.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+    val lyricsPreferences by viewModel.lyricsPreferences.collectAsStateWithLifecycle()
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
 
     Column(
@@ -168,6 +175,76 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "lyrics-background") {
+                SettingsCard {
+                    Text(
+                        text = stringResource(R.string.lyrics_background_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Cream,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = stringResource(R.string.lyrics_background_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Muted,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        BlurLevelChip(
+                            label = stringResource(R.string.lyrics_background_off),
+                            selected = lyricsPreferences.backgroundBlur == LyricsBackgroundBlur.OFF,
+                            onClick = { viewModel.setLyricsBackgroundBlur(LyricsBackgroundBlur.OFF) },
+                        )
+                        BlurLevelChip(
+                            label = stringResource(R.string.lyrics_background_low),
+                            selected = lyricsPreferences.backgroundBlur == LyricsBackgroundBlur.LOW,
+                            onClick = { viewModel.setLyricsBackgroundBlur(LyricsBackgroundBlur.LOW) },
+                        )
+                        BlurLevelChip(
+                            label = stringResource(R.string.lyrics_background_medium),
+                            selected = lyricsPreferences.backgroundBlur == LyricsBackgroundBlur.MEDIUM,
+                            onClick = { viewModel.setLyricsBackgroundBlur(LyricsBackgroundBlur.MEDIUM) },
+                        )
+                        BlurLevelChip(
+                            label = stringResource(R.string.lyrics_background_high),
+                            selected = lyricsPreferences.backgroundBlur == LyricsBackgroundBlur.HIGH,
+                            onClick = { viewModel.setLyricsBackgroundBlur(LyricsBackgroundBlur.HIGH) },
+                        )
+                    }
+                }
+            }
+
+            item(key = "lyrics-auto-scroll") {
+                SettingsCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.lyrics_auto_scroll_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Cream,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = stringResource(R.string.lyrics_auto_scroll_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(Modifier.size(14.dp))
+                        Switch(
+                            checked = lyricsPreferences.autoScrollEnabled,
+                            onCheckedChange = viewModel::setLyricsAutoScroll,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = Gold,
+                                checkedThumbColor = Ink,
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                                uncheckedThumbColor = Muted,
+                            ),
+                        )
+                    }
+                }
+            }
+
             item(key = "clear-recent-searches") {
                 SettingsCard {
                     Text(
@@ -246,5 +323,27 @@ private fun SettingsCard(
         Column(modifier = Modifier.padding(18.dp)) {
             content()
         }
+    }
+}
+
+@Composable
+private fun BlurLevelChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) Gold else Ink,
+        contentColor = if (selected) Ink else Cream,
+        border = BorderStroke(1.dp, if (selected) Gold else Hairline),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) Ink else Cream,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+        )
     }
 }
