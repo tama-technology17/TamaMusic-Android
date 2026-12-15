@@ -99,7 +99,7 @@ class MusicVideoCandidateTest {
     @Test
     fun officialVideoWithWrongDurationIsRejected() {
         val candidates = listOf(
-            candidate("live1", "drivers license (Official Music Video)", durationSeconds = 302, musicVideoType = "OMV"),
+            candidate("live1", "drivers license (Official Music Video)", durationSeconds = 600, musicVideoType = "OMV"),
         )
 
         assertNull(
@@ -172,6 +172,42 @@ class MusicVideoCandidateTest {
         )
 
         assertNull(
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun genericVideoWithoutDurationIsAcceptedOnExactMatch() {
+        val candidates = listOf(
+            candidate("g1", "drivers license", durationSeconds = null, musicVideoType = "VIDEO"),
+        )
+
+        assertEquals(
+            "g1",
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun untypedUndatedExactMatchIsAccepted() {
+        val candidates = listOf(
+            candidate("g2", "drivers license", durationSeconds = null, musicVideoType = null),
+        )
+
+        assertEquals(
+            "g2",
             selectMusicVideoCandidate(
                 candidates = candidates,
                 sourceVideoId = "song1",

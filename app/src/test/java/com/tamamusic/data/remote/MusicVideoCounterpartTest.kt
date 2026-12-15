@@ -45,16 +45,42 @@ class MusicVideoCounterpartTest {
     }
 
     @Test
-    fun reverseCounterpartIsNotAccepted() {
-        // The requested id being the MV side needs no lookup: extracting it
-        // directly already yields the music video stream.
+    fun reverseCounterpartIsAcceptedWithReversedSegments() {
+        // The requested song sits on the counterpart side of the panel; the
+        // MV is the primary. Segments must map song time -> MV time.
         val root = wrapperJson(
-            primaryId = "song1",
-            counterpartId = "mv1",
-            segments = """{"primaryVideoStartTimeMilliseconds":0,"counterpartVideoStartTimeMilliseconds":2000,"durationMilliseconds":240000}""",
+            primaryId = "mv1",
+            counterpartId = "song1",
+            segments = """{"primaryVideoStartTimeMilliseconds":2000,"counterpartVideoStartTimeMilliseconds":0,"durationMilliseconds":240000}""",
         )
 
-        assertNull(parseMusicVideoCounterpart(root, sourceVideoId = "mv1"))
+        val result = parseMusicVideoCounterpart(root, sourceVideoId = "song1")
+
+        assertEquals("mv1", result?.targetVideoId)
+        assertEquals("rev", result?.direction)
+        assertEquals(2000L, result?.positionMap?.mapPosition(0L))
+        assertEquals(12000L, result?.positionMap?.mapPosition(10_000L))
+    }
+
+    @Test
+    fun reverseCounterpartIgnoresSongSideTypeGate() {
+        // Regression: the type gate must test the TARGET (primary MV) side,
+        // never the song's own ATV type on the counterpart side.
+        val root = Json.parseToJsonElement(
+            """
+            {"contents":{"playlistPanelVideoWrapperRenderer":{
+              "primaryRenderer":{"playlistPanelVideoRenderer":{"videoId":"mv1"},"musicVideoType":"OMV"},
+              "counterpart":[{
+                "counterpartRenderer":{"playlistPanelVideoRenderer":{"videoId":"song1"},"musicVideoType":"ATV"}
+              }]
+            }}}
+            """.trimIndent(),
+        ).jsonObject
+
+        val result = parseMusicVideoCounterpart(root, sourceVideoId = "song1")
+
+        assertEquals("mv1", result?.targetVideoId)
+        assertEquals("OMV", result?.targetMusicVideoType)
     }
 
     @Test

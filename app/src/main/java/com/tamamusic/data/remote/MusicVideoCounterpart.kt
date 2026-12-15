@@ -13,6 +13,7 @@ internal data class MusicVideoCounterpart(
     val targetVideoId: String,
     val positionMap: CounterpartPositionMap?,
     val targetMusicVideoType: String? = null,
+    val direction: String = "fwd",
 )
 
 /**
@@ -35,20 +36,38 @@ internal fun parseMusicVideoCounterpart(
             val counterpart = entry as? JsonObject ?: continue
             val counterpartHolder = counterpart["counterpartRenderer"] as? JsonObject ?: continue
             val counterpartId = counterpartHolder.panelVideoId() ?: continue
-            // Forward only: the source song is the primary panel item and the
-            // counterpart is its music video. The reverse direction (the
-            // requested id is itself the MV) needs no lookup -- extracting the
-            // requested id already yields the MV stream.
-            if (sourceVideoId != primaryId) continue
-            if (counterpartId == sourceVideoId) continue
-            val type = counterpart.findMusicVideoType()
-            if (!isVideoMusicVideoType(type)) continue
-            val segments = counterpart.parseSegments(forward = true)
-            found += MusicVideoCounterpart(
-                targetVideoId = counterpartId,
-                positionMap = segments.takeIf { it.isNotEmpty() }?.let(::CounterpartPositionMap),
-                targetMusicVideoType = type,
-            )
+            // Two link directions, as in Metrolist's full parser: the song can
+            // be the primary panel item (target = counterpart MV) or the
+            // counterpart side (target = primary MV). Reverse entries are
+            // common and were previously discarded as "not found".
+            when (sourceVideoId) {
+                primaryId -> {
+                    if (counterpartId == sourceVideoId) continue
+                    if (!isVideoMusicVideoType(counterpart.findMusicVideoType())) continue
+                    val segments = counterpart.parseSegments(forward = true)
+                    found += MusicVideoCounterpart(
+                        targetVideoId = counterpartId,
+                        positionMap = segments.takeIf { it.isNotEmpty() }?.let(::CounterpartPositionMap),
+                        targetMusicVideoType = counterpart.findMusicVideoType(),
+                        direction = "fwd",
+                    )
+                }
+
+                counterpartId -> {
+                    if (primaryId == sourceVideoId) continue
+                    val primaryType = primaryHolder.findMusicVideoType()
+                    if (!isVideoMusicVideoType(primaryType)) continue
+                    val segments = counterpart.parseSegments(forward = false)
+                    found += MusicVideoCounterpart(
+                        targetVideoId = primaryId,
+                        positionMap = segments.takeIf { it.isNotEmpty() }?.let(::CounterpartPositionMap),
+                        targetMusicVideoType = primaryHolder.findMusicVideoType(),
+                        direction = "rev",
+                    )
+                }
+
+                else -> continue
+            }
         }
     }
     // Prefer an explicitly official rendition when the panel lists several.
@@ -146,7 +165,9 @@ internal fun selectMusicVideoCandidates(
         return candidate.artists.any { artistRef ->
             val normalized = normalize(artistRef)
             normalized.isNotEmpty() &&
-                (normalized == songArtist || normalized.contains(songArtist) || songArtist.contains(normalized))
+                (normalized == songArtist ||
+                    (songArtist.length >= 3 && normalized.contains(songArtist)) ||
+                    (normalized.length >= 3 && songArtist.contains(normalized)))
         }
     }
 
@@ -160,8 +181,10 @@ internal fun selectMusicVideoCandidates(
     }
 
     fun durationCompatible(candidate: VideoSearchCandidate): Boolean {
-        val diff = durationDiff(candidate) ?: return true
-        return diff <= MAX_DURATION_DIFF_SECONDS
+        val candidateDuration = candidate.durationSeconds?.toLong() ?: return true
+        val songDuration = durationSeconds ?: return true
+        return candidateDuration <= songDuration * MAX_VIDEO_DURATION_RATIO ||
+            candidateDuration - songDuration <= MAX_VIDEO_DURATION_DELTA_SECONDS
     }
 
     fun isDisqualified(candidate: VideoSearchCandidate): Boolean {
@@ -179,7 +202,8 @@ internal fun selectMusicVideoCandidates(
         if (isOfficialType(candidate.musicVideoType)) return true
         val normalizedTitle = normalize(candidate.title)
         return normalizedTitle.contains("official") &&
-            (normalizedTitle.contains("music video") || normalizedTitle.contains("video"))
+            (normalizedTitle.contains("music video") || normalizedTitle.contains("video")) &&
+            artistListMatches(candidate)
     }
 
     fun isAtv(candidate: VideoSearchCandidate): Boolean =
@@ -210,14 +234,15 @@ internal fun selectMusicVideoCandidates(
         if (candidateScore < MIN_ACCEPT_SCORE) return false
         if (!artistMatches(candidate)) return false
         if (isOfficial(candidate) || isLyric(candidate)) return true
-        // Generic tier: only an exact core-title, listed-artist match with a
-        // known near-identical duration is trusted without an official mark.
-        val diff = durationDiff(candidate) ?: return false
+        // Generic tier: an exact core-title, listed-artist match is trusted
+        // without an official mark. Duration only rejects when both sides
+        // are known and far apart (search results often omit durations).
+        val diff = durationDiff(candidate)
+        if (diff != null && diff > GENERIC_TIER_MAX_DURATION_DIFF_SECONDS) return false
         val coreCandidate = cleanCoreTitle(normalize(candidate.title))
             .removePrefix("$songArtist ")
             .trim()
-        return coreCandidate == coreSongTitle &&
-            artistListMatches(candidate) && diff <= GENERIC_TIER_MAX_DURATION_DIFF_SECONDS
+        return coreCandidate == coreSongTitle && artistListMatches(candidate)
     }
 
     return candidates
@@ -238,7 +263,7 @@ private const val SCORE_GENERIC_VIDEO = 1
 private const val SCORE_LYRIC = 2
 private const val SCORE_ARTIST_MATCH = 3
 private const val SCORE_DURATION_CLOSE = 2
-private const val MIN_ACCEPT_SCORE = 7
+private const val MIN_ACCEPT_SCORE = 6
 private const val GENERIC_TIER_MAX_DURATION_DIFF_SECONDS = 30L
 
 /** Titles with decorator phrases removed, for core-title comparisons. */
@@ -256,6 +281,8 @@ private fun cleanCoreTitle(normalizedTitle: String): String {
 }
 
 private const val MAX_DURATION_DIFF_SECONDS = 30L
+private const val MAX_VIDEO_DURATION_RATIO = 2L
+private const val MAX_VIDEO_DURATION_DELTA_SECONDS = 90L
 
 private val DISQUALIFYING_VARIANTS = listOf(
     "karaoke",
@@ -268,6 +295,16 @@ private val DISQUALIFYING_VARIANTS = listOf(
     "not official",
     "fan made",
     "live",
+    "remix",
+    "nightcore",
+    "tribute",
+    "parody",
+    "tutorial",
+    "teaser",
+    "trailer",
+    "extended",
+    "loop",
+    "re-recorded",
 )
 
 private fun levenshteinSimilarity(s1: String, s2: String): Double {

@@ -245,10 +245,13 @@ class InnerTubeStreamProvider internal constructor(
         val heuristicTargetsOrNull = songExtracted?.let {
             heuristicMusicVideoIds(activeClient, it, videoId)
         }
-        if (heuristicTargetsOrNull == null) mvAttemptFailed = true
+        if (heuristicTargetsOrNull == null || heuristicTargetsOrNull.isEmpty()) {
+            mvAttemptFailed = true
+        }
         val heuristicTargets = heuristicTargetsOrNull.orEmpty()
         for (targetId in heuristicTargets) {
-            val sameAsAuthoritative = targetId == counterpart?.targetVideoId
+            val sameAsAuthoritative = targetId == counterpart?.targetVideoId &&
+                counterpart?.positionMap != null
             val result = tryExtractMusicVideo(
                 activeClient = activeClient,
                 targetId = targetId,
@@ -261,7 +264,7 @@ class InnerTubeStreamProvider internal constructor(
             if (result != null) {
                 synchronized(counterpartLock) {
                     val existing = counterpartCache[videoId]?.counterpart
-                    if (existing == null || existing.targetVideoId != targetId) {
+                    if (existing == null || (sameAsAuthoritative && existing.targetVideoId == targetId)) {
                         putCounterpart(
                             videoId,
                             MusicVideoCounterpart(
@@ -376,28 +379,29 @@ class InnerTubeStreamProvider internal constructor(
             VideoDiagnostics.recordMusicVideoFailure(error::class.simpleName ?: "Throwable")
             return null
         }
-        // Partial segment maps clamp the SABR supplier at their coverage
-        // edge and stall fetching; reject them outright.
-        if (positionMap != null && songDurationMs != null && !positionMap.coversFromStart(songDurationMs)) {
-            Log.d(
-                VIDEO_LOG_TAG,
-                "mv partial segment map rejected mv=$targetId for=$sourceVideoId",
-            )
-            VideoDiagnostics.recordMusicVideoFailure("PartialMap")
-            return null
-        }
-        // Fetch-time mapping cannot shift presentation timestamps, for
-        // either stream kind. A segment delta beyond a small tolerance
-        // would play permanently off-sync, so reject it and let the caller
-        // fall back instead of showing a drifted video.
-        if (positionMap != null && positionMap.maxAbsDeltaMs() > MAX_SEGMENT_DELTA_MS) {
-            Log.d(
-                VIDEO_LOG_TAG,
-                "mv non-identity map rejected mv=$targetId for=$sourceVideoId " +
-                    "maxDeltaMs=${positionMap.maxAbsDeltaMs()}",
-            )
-            VideoDiagnostics.recordMusicVideoFailure("NonIdentityMap")
-            return null
+        // Segment-map gates apply to Direct streams only: no fetch-time
+        // mapping exists there, so a non-identity or partial map would play
+        // permanently off-sync. SABR keeps the map for fetching (bounded by
+        // these checks in practice); its presentation offset remains a
+        // known limitation for large deltas.
+        if (mvStream is ResolvedStream.Direct && positionMap != null) {
+            if (songDurationMs != null && !positionMap.coversFromStart(songDurationMs)) {
+                Log.d(
+                    VIDEO_LOG_TAG,
+                    "mv partial segment map rejected mv=$targetId for=$sourceVideoId",
+                )
+                VideoDiagnostics.recordMusicVideoFailure("PartialMap")
+                return null
+            }
+            if (positionMap.maxAbsDeltaMs() > MAX_SEGMENT_DELTA_MS) {
+                Log.d(
+                    VIDEO_LOG_TAG,
+                    "mv non-identity map rejected mv=$targetId for=$sourceVideoId " +
+                        "maxDeltaMs=${positionMap.maxAbsDeltaMs()}",
+                )
+                VideoDiagnostics.recordMusicVideoFailure("NonIdentityMap")
+                return null
+            }
         }
         VideoDiagnostics.recordCounterpartDetail(
             type = targetType,
@@ -413,7 +417,8 @@ class InnerTubeStreamProvider internal constructor(
         if (requireDurationMatch) {
             val mvDurationMs = mvStream.durationMs
             if (songDurationMs != null && mvDurationMs != null &&
-                kotlin.math.abs(mvDurationMs - songDurationMs) > MAX_MV_DURATION_DIFF_MS
+                mvDurationMs > songDurationMs * 2L &&
+                mvDurationMs - songDurationMs > MAX_MV_DURATION_DIFF_MS
             ) {
                 Log.d(
                     VIDEO_LOG_TAG,
@@ -510,7 +515,9 @@ class InnerTubeStreamProvider internal constructor(
             VIDEO_LOG_TAG,
             "counterpart lookup for=$videoId found=${parsed != null} target=${parsed?.targetVideoId}",
         )
-        VideoDiagnostics.recordCounterpart(if (parsed != null) "found" else "notfound")
+        VideoDiagnostics.recordCounterpart(
+            if (parsed != null) "found:${parsed.direction}" else "notfound",
+        )
         putCounterpart(videoId, parsed, generation)
         return CounterpartLookup(parsed, definitive = true)
     }
@@ -554,19 +561,45 @@ class InnerTubeStreamProvider internal constructor(
             return null
         }
         VideoDiagnostics.recordHeuristic("cand=${candidates.size}")
-        val selected = selectMusicVideoCandidates(
+        var selected = selectMusicVideoCandidates(
             candidates = candidates,
             sourceVideoId = songVideoId,
             title = title,
             artist = artist,
             durationSeconds = metadata.durationSeconds,
         )
+        if (selected.isEmpty()) {
+            val wideCandidates = try {
+                activeClient.searchVideoCandidates("$title $artist".trim())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (wideCandidates.isNotEmpty()) {
+                Log.d(VIDEO_LOG_TAG, "heuristic wide search candidates=${wideCandidates.size}")
+                selected = selectMusicVideoCandidates(
+                    candidates = wideCandidates,
+                    sourceVideoId = songVideoId,
+                    title = title,
+                    artist = artist,
+                    durationSeconds = metadata.durationSeconds,
+                )
+            }
+        }
         VideoDiagnostics.recordHeuristic(
             "cand=${candidates.size} pick=${selected.firstOrNull() ?: "-"}",
         )
         if (selected.isNotEmpty()) {
             Log.d(VIDEO_LOG_TAG, "heuristic mv=$selected for=$songVideoId")
             VideoDiagnostics.recordCounterpart("heuristic")
+        } else {
+            VideoDiagnostics.recordCounterpartDetail(
+                type = null,
+                mapKind = "heur-none cand=${candidates.size}",
+                durationDiffMs = null,
+            )
+            VideoDiagnostics.recordHeuristic("cand=${candidates.size} pick=-")
         }
         return selected
     }
@@ -580,7 +613,7 @@ class InnerTubeStreamProvider internal constructor(
         private const val VIDEO_KEY_SUFFIX = "#video"
         private const val MAX_COUNTERPART_ENTRIES = 256
         private const val MAX_NEXT_BODY_CHARS = 16_000_000
-        private const val MAX_MV_DURATION_DIFF_MS = 30_000L
+        private const val MAX_MV_DURATION_DIFF_MS = 90_000L
         private const val COUNTERPART_NEGATIVE_TTL_MS = 30 * 60_000L
         private const val COUNTERPART_POSITIVE_TTL_MS = 6 * 60 * 60_000L
         private const val MV_RETRY_TTL_MS = 30_000L

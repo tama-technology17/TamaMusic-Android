@@ -26,7 +26,7 @@ data class CounterpartPositionMap(
 
     fun mappedPosition(positionMs: Long): Long? {
         val position = positionMs.coerceAtLeast(0L)
-        for (segment in segments) {
+        for (segment in segments.sortedBy { it.sourceStartMs }) {
             if (position < segment.sourceStartMs) return segment.targetStartMs
             val offset = position - segment.sourceStartMs
             if (offset < segment.durationMs) return segment.targetStartMs + offset
