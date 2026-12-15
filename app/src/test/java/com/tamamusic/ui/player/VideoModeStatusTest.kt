@@ -7,28 +7,37 @@ class VideoModeStatusTest {
 
     @Test
     fun offWhenVideoModeIsDisabled() {
-        assertEquals(VideoModeStatus.OFF, videoModeStatus(enabled = false, videoWidth = 0, notice = null))
+        assertEquals(
+            VideoModeStatus.OFF,
+            videoModeStatus(enabled = false, firstFrameRendered = false, notice = null),
+        )
     }
 
     @Test
-    fun enabledWithoutSizeIsPreparing() {
-        assertEquals(VideoModeStatus.PREPARING, videoModeStatus(enabled = true, videoWidth = 0, notice = null))
+    fun enabledWithoutFirstFrameIsPreparing() {
+        assertEquals(
+            VideoModeStatus.PREPARING,
+            videoModeStatus(enabled = true, firstFrameRendered = false, notice = null),
+        )
     }
 
     @Test
-    fun positiveWidthMeansReady() {
-        assertEquals(VideoModeStatus.READY, videoModeStatus(enabled = true, videoWidth = 1280, notice = null))
+    fun firstFrameMeansReady() {
+        assertEquals(
+            VideoModeStatus.READY,
+            videoModeStatus(enabled = true, firstFrameRendered = true, notice = null),
+        )
     }
 
     @Test
     fun fallbackNoticeWinsOverPreparingAndReady() {
         assertEquals(
             VideoModeStatus.UNAVAILABLE,
-            videoModeStatus(enabled = true, videoWidth = 0, notice = "Video tidak tersedia."),
+            videoModeStatus(enabled = true, firstFrameRendered = false, notice = "Video tidak tersedia."),
         )
         assertEquals(
             VideoModeStatus.UNAVAILABLE,
-            videoModeStatus(enabled = true, videoWidth = 1280, notice = "Video tidak tersedia."),
+            videoModeStatus(enabled = true, firstFrameRendered = true, notice = "Video tidak tersedia."),
         )
     }
 }

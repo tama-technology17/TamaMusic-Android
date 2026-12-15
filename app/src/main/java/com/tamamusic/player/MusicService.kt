@@ -2,11 +2,18 @@ package com.tamamusic.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -14,9 +21,14 @@ import androidx.media3.session.MediaSessionService
 import com.tamamusic.MainActivity
 import com.tamamusic.R
 import com.tamamusic.TamaMusicApplication
+import java.io.IOException
 
 @UnstableApi
 class MusicService : MediaSessionService() {
+
+    private companion object {
+        const val VIDEO_LOG_TAG = "TamaVideo"
+    }
 
     private var mediaSession: MediaSession? = null
 
@@ -31,11 +43,13 @@ class MusicService : MediaSessionService() {
         )
         val audioSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(trackDataSourceFactory)
-        // Video failures must fall back to audio quickly instead of retrying
-        // a track that has no playable video stream.
+        // Transient load failures (SABR probe hiccups, brief network drops)
+        // get the default bounded retries instead of failing the video
+        // source outright; PlayerManager's watchdog still falls back to
+        // audio-only if no first frame arrives.
         val videoSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(trackDataSourceFactory)
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy())
         val mediaSourceFactory = TrackMediaSourceFactory(audioSourceFactory, videoSourceFactory)
 
         val player = ExoPlayer.Builder(this)
@@ -52,6 +66,46 @@ class MusicService : MediaSessionService() {
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(30_000L)
             .build()
+
+        // Video-path diagnostics for logcat (`adb logcat -s TamaVideo`).
+        // Deliberately free of URIs, headers and error messages: signed media
+        // URLs must never end up in logs. Error class + Media3 codes only.
+        player.addListener(
+            object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    Log.d(VIDEO_LOG_TAG, "service video size ${videoSize.width}x${videoSize.height}")
+                }
+
+                override fun onRenderedFirstFrame() {
+                    Log.d(VIDEO_LOG_TAG, "service first frame rendered")
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.w(
+                        VIDEO_LOG_TAG,
+                        "service player error code=${error.errorCode} type=${error::class.simpleName}",
+                    )
+                }
+            },
+        )
+        player.addAnalyticsListener(
+            object : AnalyticsListener {
+                override fun onLoadError(
+                    eventTime: AnalyticsListener.EventTime,
+                    loadEventInfo: LoadEventInfo,
+                    mediaLoadData: MediaLoadData,
+                    error: IOException,
+                    wasCanceled: Boolean,
+                ) {
+                    if (!wasCanceled) {
+                        Log.w(
+                            VIDEO_LOG_TAG,
+                            "load error dataType=${mediaLoadData.dataType} error=${error::class.simpleName}",
+                        )
+                    }
+                }
+            },
+        )
 
         val sessionActivity = PendingIntent.getActivity(
             this,

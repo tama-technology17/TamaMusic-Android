@@ -1,5 +1,6 @@
 package com.tamamusic.data.remote
 
+import android.util.Log
 import com.metrolist.innertubex.extraction.AudioQuality
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.ExtractedStream
@@ -143,6 +144,17 @@ class InnerTubeStreamProvider internal constructor(
             throw StreamPlaybackException(error.toUserMessage(), error)
         } ?: throw StreamPlaybackException(ErrorText.UNAVAILABLE)
 
+        // Summary only — never the signed URLs themselves.
+        Log.d(
+            VIDEO_LOG_TAG,
+            "extracted wantVideo=$wantVideo hasVideoUrl=${!extracted.videoUrl.isNullOrBlank()} " +
+                "sabrVideo=${extracted.videoUrl?.startsWith(SABR_VIDEO_SCHEME) == true} " +
+                "videoMime=${extracted.videoMimeType} " +
+                "videoSize=${extracted.videoWidth}x${extracted.videoHeight} " +
+                "videoLengthKnown=${extracted.videoContentLengthBytes != null} " +
+                "audioSabr=${extracted.audioUrl.startsWith("sabr://")}",
+        )
+
         val stream = extracted.toResolvedStream(wantVideo)
         val expiresAtMs = extracted.expiresAt?.toEpochMilliseconds() ?: 0L
         val refreshAfterMs = if (expiresAtMs > 0L) {
@@ -212,3 +224,6 @@ internal fun ExtractedStream.toResolvedStream(wantVideo: Boolean): ResolvedStrea
 }
 
 private const val SABR_VIDEO_SCHEME = "sabr-video://"
+
+/** Same diagnostics tag as the player; summaries only, never signed URLs. */
+private const val VIDEO_LOG_TAG = "TamaVideo"

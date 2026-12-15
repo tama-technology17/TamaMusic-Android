@@ -2,6 +2,7 @@ package com.tamamusic.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.util.Log
 import android.view.TextureView
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -78,6 +79,7 @@ data class PlayerUiState(
     val videoModeEnabled: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val videoFirstFrameRendered: Boolean = false,
     val videoFallbackTrackId: String? = null,
     val videoNotice: String? = null,
 )
@@ -121,6 +123,7 @@ class PlayerManager(
     private var sleepJob: Job? = null
     private var queueSyncJob: Job? = null
     private var videoTextureView: TextureView? = null
+    private var videoWatchdogJob: Job? = null
     private var lastVideoTrackId: String? = null
 
     private data class PendingPlay(val tracks: List<Track>, val index: Int, val sourceTag: String? = null)
@@ -160,6 +163,10 @@ class PlayerManager(
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
+            Log.d(
+                VIDEO_LOG_TAG,
+                "video size ${videoSize.width}x${videoSize.height} enabled=${videoModeOn()} attached=${videoTextureView != null}",
+            )
             if (!videoModeOn() || videoTextureView == null) return
             if (_state.value.videoNotice != null) return
             if (videoSize.width <= 0 || videoSize.height <= 0) return
@@ -169,7 +176,23 @@ class PlayerManager(
             }
         }
 
+        override fun onRenderedFirstFrame() {
+            // The only trustworthy "video is visible" signal. The watchdog is
+            // cancelled here; if this never arrives, the watchdog falls back.
+            if (!videoModeOn() || videoTextureView == null) return
+            if (_state.value.videoNotice != null) return
+            if (!_state.value.videoFirstFrameRendered) {
+                Log.d(VIDEO_LOG_TAG, "first frame rendered track=${_state.value.currentTrack?.id}")
+            }
+            videoWatchdogJob?.cancel()
+            videoWatchdogJob = null
+            _state.update {
+                if (it.videoFirstFrameRendered) it else it.copy(videoFirstFrameRendered = true)
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
+            Log.w(VIDEO_LOG_TAG, "player error code=${error.errorCode} track=${controller?.currentMediaItem?.mediaId}")
             // A missing video stream must never stop the song: fall back to
             // audio-only at the same position, once per track.
             val failedItem = controller?.currentMediaItem
@@ -269,6 +292,9 @@ class PlayerManager(
                 errorMessage = null,
                 queue = newQueue,
                 currentIndex = newIndex,
+                videoWidth = 0,
+                videoHeight = 0,
+                videoFirstFrameRendered = false,
             )
         }
     }
@@ -436,6 +462,7 @@ class PlayerManager(
                 videoModeEnabled = enabled,
                 videoWidth = 0,
                 videoHeight = 0,
+                videoFirstFrameRendered = false,
                 videoNotice = null,
                 videoFallbackTrackId = null,
             )
@@ -446,6 +473,8 @@ class PlayerManager(
             }
         }
         if (!enabled) {
+            videoWatchdogJob?.cancel()
+            videoWatchdogJob = null
             videoTextureView?.let { view -> controller?.clearVideoTextureView(view) }
             setVideoTrackEnabled(false)
         }
@@ -455,6 +484,7 @@ class PlayerManager(
                 videoPrefetch?.invoke(current.id)
                 val next = queue.getOrNull(_state.value.currentIndex + 1)
                 next?.let { videoPrefetch?.invoke(it.id) }
+                if (videoTextureView != null) startVideoWatchdog(current.id)
             }
         }
     }
@@ -474,22 +504,59 @@ class PlayerManager(
         if (view == null) {
             // Nothing renders the clip any more; stop loading video samples and
             // forget the size so the next open starts from artwork again.
+            videoWatchdogJob?.cancel()
+            videoWatchdogJob = null
             setVideoTrackEnabled(false)
-            _state.update { it.copy(videoWidth = 0, videoHeight = 0) }
+            _state.update {
+                it.copy(videoWidth = 0, videoHeight = 0, videoFirstFrameRendered = false)
+            }
+            Log.d(VIDEO_LOG_TAG, "surface detached")
             return
         }
+        Log.d(VIDEO_LOG_TAG, "surface attached enabled=${videoModeOn()}")
         setVideoTrackEnabled(true)
         activeController?.setVideoTextureView(view)
+        if (videoModeOn()) {
+            _state.value.currentTrack?.id?.let(::startVideoWatchdog)
+        }
     }
 
     private fun setVideoTrackEnabled(enabled: Boolean) {
         val activeController = controller ?: return
-        val params = activeController.trackSelectionParameters
-        val disabled = !enabled
-        if (params.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO) == disabled) return
-        activeController.trackSelectionParameters = params.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disabled)
+        // Always apply the desired state: trackSelectionParameters read back
+        // from a MediaController is a snapshot that can lag our own previous
+        // command, and guarding on it can swallow the re-enable entirely.
+        activeController.trackSelectionParameters = activeController.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled)
             .build()
+    }
+
+    /**
+     * If the first frame never arrives while playing, stop wasting bandwidth
+     * on a video nobody can see and fall back to audio-only for this track.
+     */
+    private fun startVideoWatchdog(trackId: String) {
+        videoWatchdogJob?.cancel()
+        videoWatchdogJob = scope.launch {
+            var waitedMs = 0L
+            while (isActive && waitedMs < VIDEO_WATCHDOG_MAX_MS) {
+                delay(VIDEO_WATCHDOG_POLL_MS)
+                waitedMs += VIDEO_WATCHDOG_POLL_MS
+                val snapshot = _state.value
+                if (!snapshot.videoModeEnabled || videoTextureView == null ||
+                    snapshot.videoFirstFrameRendered || snapshot.videoNotice != null ||
+                    snapshot.currentTrack?.id != trackId
+                ) {
+                    return@launch
+                }
+                if (waitedMs >= VIDEO_FIRST_FRAME_TIMEOUT_MS && controller?.playWhenReady == true) {
+                    Log.w(VIDEO_LOG_TAG, "watchdog: no first frame track=$trackId")
+                    fallBackToAudio(trackId)
+                    return@launch
+                }
+            }
+        }
     }
 
     /** Rebuilds the timeline with the current video flag, keeping position. */
@@ -511,12 +578,15 @@ class PlayerManager(
     }
 
     private fun fallBackToAudio(trackId: String) {
+        videoWatchdogJob?.cancel()
+        videoWatchdogJob = null
         _state.update {
             it.copy(
                 videoFallbackTrackId = trackId,
                 videoNotice = ErrorText.VIDEO_UNAVAILABLE,
                 videoWidth = 0,
                 videoHeight = 0,
+                videoFirstFrameRendered = false,
                 errorMessage = null,
             )
         }
@@ -639,14 +709,21 @@ class PlayerManager(
         // A new track starts as a fresh video attempt: clear stale size/notice
         // so the artwork stays visible while the video source is prepared.
         if (track?.id != lastVideoTrackId) {
-            lastVideoTrackId = track?.id
+            val newTrackId = track?.id
+            lastVideoTrackId = newTrackId
+            videoWatchdogJob?.cancel()
+            videoWatchdogJob = null
             _state.update {
                 it.copy(
                     videoWidth = 0,
                     videoHeight = 0,
+                    videoFirstFrameRendered = false,
                     videoNotice = null,
                     videoFallbackTrackId = null,
                 )
+            }
+            if (newTrackId != null && videoModeOn() && videoTextureView != null) {
+                startVideoWatchdog(newTrackId)
             }
         }
 
@@ -812,6 +889,12 @@ class PlayerManager(
 }
 
 private const val TRACK_SNAPSHOT_KEY = "tamamusic_track_snapshot"
+
+/** Diagnostics for the video path. Never log signed URLs, headers or tokens. */
+private const val VIDEO_LOG_TAG = "TamaVideo"
+private const val VIDEO_FIRST_FRAME_TIMEOUT_MS = 20_000L
+private const val VIDEO_WATCHDOG_POLL_MS = 1_000L
+private const val VIDEO_WATCHDOG_MAX_MS = 60_000L
 
 /** Stable media URI; video mode only adds the flag the media source factory reads. */
 internal fun trackStreamUri(trackId: String, video: Boolean): String =

@@ -1,6 +1,7 @@
 package com.tamamusic.player
 
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -102,6 +103,8 @@ internal class SabrStreamDataSource(
                 chunkChannel.close(cancelled)
                 throw cancelled
             } catch (error: Throwable) {
+                // Class name only: SABR failure messages can embed request data.
+                Log.w(VIDEO_LOG_TAG, "sabr producer failed video=$video error=${error::class.simpleName}")
                 chunkChannel.close(IOException(error.message ?: "Aliran SABR gagal.", error))
             }
         }
@@ -176,5 +179,6 @@ internal class SabrStreamDataSource(
     private companion object {
         const val BUFFER_CHUNKS = 24
         const val READ_TIMEOUT_MS = 30_000L
+        const val VIDEO_LOG_TAG = "TamaVideo"
     }
 }

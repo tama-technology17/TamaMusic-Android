@@ -4,16 +4,18 @@ package com.tamamusic.ui.player
 internal enum class VideoModeStatus { OFF, PREPARING, READY, UNAVAILABLE }
 
 /**
- * A fallback notice is authoritative: once the video source failed, the area
- * stays on artwork for that track even if a stale size is still around.
+ * READY only once the first frame has actually been rendered to the surface.
+ * Knowing the video size is not enough: the format can be parsed while no
+ * frame ever reaches the surface, and flipping to READY then would cover the
+ * artwork with an empty (black) texture. A fallback notice is authoritative.
  */
 internal fun videoModeStatus(
     enabled: Boolean,
-    videoWidth: Int,
+    firstFrameRendered: Boolean,
     notice: String?,
 ): VideoModeStatus = when {
     !enabled -> VideoModeStatus.OFF
     notice != null -> VideoModeStatus.UNAVAILABLE
-    videoWidth > 0 -> VideoModeStatus.READY
+    firstFrameRendered -> VideoModeStatus.READY
     else -> VideoModeStatus.PREPARING
 }

@@ -115,11 +115,13 @@ fun PlayerScreen(
     val showAlbum = normalizedAlbum.isNotBlank() && normalizedAlbum != normalizedTitle
     val videoStatus = videoModeStatus(
         enabled = state.videoModeEnabled,
-        videoWidth = state.videoWidth,
+        firstFrameRendered = state.videoFirstFrameRendered,
         notice = state.videoNotice,
     )
     // Match the real clip once its size is known; until then keep the square.
-    val videoAspect = if (videoStatus == VideoModeStatus.READY && state.videoHeight > 0) {
+    // The size only drives the aspect ratio — visibility waits for the first
+    // rendered frame so an empty texture never covers the artwork.
+    val videoAspect = if (state.videoWidth > 0 && state.videoHeight > 0) {
         state.videoWidth.toFloat() / state.videoHeight.toFloat()
     } else {
         1f
@@ -813,7 +815,7 @@ private fun ModeSegment(
  * Hosts the ExoPlayer video surface. The factory runs once per composition,
  * and leaving the composition detaches the surface so audio keeps playing
  * without a decoder writing to an abandoned view. The view stays transparent
- * until the clip reports its size, so the artwork remains visible meanwhile.
+ * until the first frame is rendered, so the artwork remains visible meanwhile.
  */
 @Composable
 private fun VideoSurface(

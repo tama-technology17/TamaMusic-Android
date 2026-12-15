@@ -1,6 +1,7 @@
 package com.tamamusic.player
 
 import android.net.Uri
+import android.util.Log
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -70,6 +71,13 @@ internal class TrackDataSource(
         } catch (error: Throwable) {
             throw PlaybackIOException(error.toUserMessage(), error)
         }
+
+        // Summary only — never the signed URL or its headers.
+        Log.d(
+            VIDEO_LOG_TAG,
+            "open video=$video kind=${if (resolved is ResolvedStream.Sabr) "sabr" else "direct"} " +
+                "mime=${resolved.mimeType} length=${resolved.contentLengthBytes}",
+        )
 
         val source: DataSource = when (resolved) {
             is ResolvedStream.Direct -> {
@@ -164,5 +172,6 @@ internal class TrackDataSource(
 
     private companion object {
         const val RESOLVE_TIMEOUT_MS = 45_000L
+        const val VIDEO_LOG_TAG = "TamaVideo"
     }
 }
