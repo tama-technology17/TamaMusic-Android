@@ -54,11 +54,10 @@ class InnerTubeClient {
 
     val extractor: InnerTubeExtractor = InnerTubeExtractor(configParser, cipherService, innerTube)
 
-    /**
-     * Raw /next response body for [videoId] (used to find the official music
-     * video counterpart), or null on any failure. Body is capped by callers.
-     */
-    suspend fun nextResponseText(videoId: String): String? {
+    /** Raw /next response for [videoId] (music-video counterpart lookup). */
+    data class NextResponse(val status: Int, val body: String?)
+
+    suspend fun nextResponse(videoId: String): NextResponse {
         val response = innerTube.next(
             com.metrolist.innertubex.models.YouTubeClient.WEB_REMIX,
             videoId,
@@ -66,8 +65,22 @@ class InnerTubeClient {
             params = null,
             continuation = null,
         )
-        if (!response.status.isSuccess()) return null
-        return response.bodyAsText()
+        val status = response.status.value
+        return NextResponse(status, if (response.status.isSuccess()) response.bodyAsText() else null)
+    }
+
+    /** Video search results mapped to music-video candidates. */
+    suspend fun searchVideoCandidates(query: String): List<VideoSearchCandidate> {
+        val page = innerTube.searchPage(query, SearchFilter.VIDEOS)
+        return page.items.filterIsInstance<com.metrolist.innertubex.pages.SongItem>().map { item ->
+            VideoSearchCandidate(
+                videoId = item.id,
+                title = item.title,
+                artists = item.artists.map { it.name },
+                durationSeconds = item.durationSeconds,
+                musicVideoType = item.musicVideoType,
+            )
+        }
     }
 
     suspend fun browseHome(params: String? = null) = innerTube.home(params)

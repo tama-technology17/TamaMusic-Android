@@ -70,6 +70,67 @@ private fun JsonObject.parseSegments(forward: Boolean): List<CounterpartSegment>
             )
         }.sortedBy { it.sourceStartMs }
 
+/** One video search result considered as a music-video candidate. */
+data class VideoSearchCandidate(
+    val videoId: String,
+    val title: String,
+    val artists: List<String>,
+    val durationSeconds: Int?,
+    val musicVideoType: String?,
+)
+
+/**
+ * Heuristic counterpart pick (Metrolist's secondary strategy): score search
+ * results against the song's own metadata and return the best video id, or
+ * null when nothing is convincing enough (score below [MIN_CANDIDATE_SCORE]).
+ */
+internal fun selectMusicVideoCandidate(
+    candidates: List<VideoSearchCandidate>,
+    sourceVideoId: String,
+    title: String,
+    artist: String,
+    durationSeconds: Long?,
+): String? {
+    fun normalize(value: String): String =
+        value.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    val songTitle = normalize(title)
+    val songArtist = normalize(artist)
+    if (songTitle.isEmpty()) return null
+
+    fun score(candidate: VideoSearchCandidate): Int {
+        var score = 0
+        val candidateTitle = normalize(candidate.title)
+        if (candidateTitle.contains(songTitle) || songTitle.contains(candidateTitle)) score += 2
+        if (songArtist.isNotEmpty() && candidate.artists.any { artistRef ->
+            val normalized = normalize(artistRef)
+            normalized == songArtist || normalized.contains(songArtist) || songArtist.contains(normalized)
+        }) {
+            score += 2
+        }
+        val type = candidate.musicVideoType?.uppercase()
+        if (type != null && type != "ATV" && !type.contains("SONG")) score += 2
+        val candidateDuration = candidate.durationSeconds?.toLong()
+        if (candidateDuration != null && durationSeconds != null) {
+            val diff = kotlin.math.abs(candidateDuration - durationSeconds)
+            if (diff > 15L) return -1
+            if (diff <= 5L) score += 2
+        }
+        if (candidateTitle.contains("official") && candidateTitle.contains("video")) score += 1
+        return score
+    }
+
+    return candidates
+        .filter { it.videoId != sourceVideoId }
+        .map { it to score(it) }
+        .filter { (_, candidateScore) -> candidateScore >= MIN_CANDIDATE_SCORE }
+        .maxByOrNull { (_, candidateScore) -> candidateScore }
+        ?.first
+        ?.videoId
+}
+
+private const val MIN_CANDIDATE_SCORE = 3
+
 private fun JsonElement.findObjects(key: String): Sequence<JsonObject> =
     sequence {
         when (this@findObjects) {

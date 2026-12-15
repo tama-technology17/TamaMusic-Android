@@ -30,33 +30,39 @@ class VideoPlaybackPositionTest {
     @Test
     fun diagnosticsSummaryShowsKindTokenAndErrors() {
         assertEquals(
-            "sumber=sabr token=ada playerErr=- loadErr=- prodErr=-",
+            "sumber=sabr token=ada mv=- playerErr=- loadErr=- prodErr=- mvFail=-",
             buildVideoDiagnosticsSummary(
                 kind = "sabr",
                 poTokenPresent = true,
+                counterpartState = null,
                 playerErrorCode = null,
                 loadErrorClass = null,
                 producerFailureClass = null,
+                musicVideoFailureClass = null,
             ),
         )
         assertEquals(
-            "sumber=sabr token=tidak playerErr=2002 loadErr=IOException prodErr=SabrProtocolException",
+            "sumber=mv-sabr token=tidak mv=http:403 playerErr=2002 loadErr=IOException prodErr=SabrProtocolException mvFail=StreamPlaybackException",
             buildVideoDiagnosticsSummary(
-                kind = "sabr",
+                kind = "mv-sabr",
                 poTokenPresent = false,
+                counterpartState = "http:403",
                 playerErrorCode = 2002,
                 loadErrorClass = "IOException",
                 producerFailureClass = "SabrProtocolException",
+                musicVideoFailureClass = "StreamPlaybackException",
             ),
         )
         assertEquals(
-            "sumber=- token=- playerErr=- loadErr=- prodErr=-",
+            "sumber=- token=- mv=- playerErr=- loadErr=- prodErr=- mvFail=-",
             buildVideoDiagnosticsSummary(
                 kind = null,
                 poTokenPresent = null,
+                counterpartState = null,
                 playerErrorCode = null,
                 loadErrorClass = null,
                 producerFailureClass = null,
+                musicVideoFailureClass = null,
             ),
         )
     }

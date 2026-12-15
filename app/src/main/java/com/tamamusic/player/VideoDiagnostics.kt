@@ -25,6 +25,12 @@ object VideoDiagnostics {
     @Volatile
     private var producerFailureClass: String? = null
 
+    @Volatile
+    private var counterpartState: String? = null
+
+    @Volatile
+    private var musicVideoFailureClass: String? = null
+
     fun recordOpen(kind: String, poTokenPresent: Boolean?) {
         streamKind = kind
         this.poTokenPresent = poTokenPresent
@@ -42,6 +48,15 @@ object VideoDiagnostics {
         producerFailureClass = className
     }
 
+    /** Counterpart lookup outcome for the current attempt (found/notfound/http:<code>/error:<class>/heuristic). */
+    fun recordCounterpart(state: String) {
+        counterpartState = state
+    }
+
+    fun recordMusicVideoFailure(className: String) {
+        musicVideoFailureClass = className
+    }
+
     /** Clears per-track facts so a new track never inherits the old summary. */
     fun reset() {
         streamKind = null
@@ -49,30 +64,37 @@ object VideoDiagnostics {
         playerErrorCode = null
         loadErrorClass = null
         producerFailureClass = null
+        counterpartState = null
+        musicVideoFailureClass = null
     }
 
     fun summary(): String = buildVideoDiagnosticsSummary(
         kind = streamKind,
         poTokenPresent = poTokenPresent,
+        counterpartState = counterpartState,
         playerErrorCode = playerErrorCode,
         loadErrorClass = loadErrorClass,
         producerFailureClass = producerFailureClass,
+        musicVideoFailureClass = musicVideoFailureClass,
     )
 }
 
 internal fun buildVideoDiagnosticsSummary(
     kind: String?,
     poTokenPresent: Boolean?,
+    counterpartState: String?,
     playerErrorCode: Int?,
     loadErrorClass: String?,
     producerFailureClass: String?,
+    musicVideoFailureClass: String?,
 ): String {
     val token = when (poTokenPresent) {
         true -> "ada"
         false -> "tidak"
         null -> "-"
     }
-    return "sumber=${kind ?: "-"} token=$token " +
+    return "sumber=${kind ?: "-"} token=$token mv=${counterpartState ?: "-"} " +
         "playerErr=${playerErrorCode?.toString() ?: "-"} " +
-        "loadErr=${loadErrorClass ?: "-"} prodErr=${producerFailureClass ?: "-"}"
+        "loadErr=${loadErrorClass ?: "-"} prodErr=${producerFailureClass ?: "-"} " +
+        "mvFail=${musicVideoFailureClass ?: "-"}"
 }

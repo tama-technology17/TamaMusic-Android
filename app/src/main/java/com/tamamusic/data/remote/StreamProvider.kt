@@ -18,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.tamamusic.data.local.LruPolicy
+import com.tamamusic.player.VideoDiagnostics
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import java.util.concurrent.ConcurrentHashMap
@@ -146,46 +147,59 @@ class InnerTubeStreamProvider internal constructor(
     private suspend fun extract(videoId: String, wantVideo: Boolean): Pair<ResolvedStream, Long> {
         extractorOverride?.let { return it(videoId, wantVideo) }
         val activeClient = client ?: throw StreamPlaybackException(ErrorText.UNAVAILABLE)
+        val hints = if (wantVideo) videoHints else audioHints
 
         // A song's own videoId usually yields only the square album-art
         // visualizer stream. The official music video is a linked
         // counterpart (different videoId) — extract video from there when
         // YouTube linked one, exactly like Metrolist's counterpart lookup.
+        // The song extraction runs first in video mode: its metadata drives
+        // the heuristic search fallback, and its stream is the fallback.
+        var songExtracted: ExtractedStream? = null
+        if (wantVideo) {
+            try {
+                songExtracted = extractRaw(activeClient, videoId, hints)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: StreamPlaybackException) {
+                // A counterpart stream may still succeed below.
+            }
+        }
+
         if (wantVideo) {
             val counterpart = lookupCounterpart(activeClient, videoId)
-            if (counterpart != null && counterpart.targetVideoId != videoId) {
+            val targetId = counterpart?.targetVideoId?.takeIf { it != videoId }
+                ?: songExtracted?.let { heuristicMusicVideoId(activeClient, it, videoId) }
+            if (targetId != null) {
                 try {
-                    val mvExtracted = extractRaw(activeClient, counterpart.targetVideoId, videoHints)
+                    val mvExtracted = extractRaw(activeClient, targetId, videoHints)
                     val mvStream = mvExtracted.toResolvedStream(wantVideo = true)
                     val annotated = when (mvStream) {
                         is ResolvedStream.Sabr -> mvStream.copy(
-                            counterpartVideoId = counterpart.targetVideoId,
-                            positionMap = counterpart.positionMap,
+                            counterpartVideoId = targetId,
+                            positionMap = counterpart?.positionMap,
                         )
 
                         is ResolvedStream.Direct -> mvStream.copy(
-                            counterpartVideoId = counterpart.targetVideoId,
+                            counterpartVideoId = targetId,
                         )
                     }
                     Log.d(
                         VIDEO_LOG_TAG,
-                        "counterpart mv=${counterpart.targetVideoId} for=$videoId " +
+                        "counterpart mv=$targetId for=$videoId " +
                             "mapped=${annotated is ResolvedStream.Sabr && annotated.positionMap != null}",
                     )
                     return annotated to refreshAfterMs(mvExtracted)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
+                    VideoDiagnostics.recordMusicVideoFailure(error::class.simpleName ?: "Throwable")
                     // Fall through to the song's own video stream below.
                 }
             }
         }
 
-        val extracted = extractRaw(
-            activeClient,
-            videoId,
-            if (wantVideo) videoHints else audioHints,
-        )
+        val extracted = songExtracted ?: extractRaw(activeClient, videoId, hints)
 
         // Summary only — never the signed URLs themselves.
         Log.d(
@@ -237,8 +251,12 @@ class InnerTubeStreamProvider internal constructor(
     }
 
     /**
-     * Official-music-video counterpart for [videoId] from the /next response,
-     * cached per process (including not-found). Failures degrade to null.
+     * Official-music-video counterpart for [videoId] from the /next response.
+     * Only definitive outcomes are cached (found, or parsed-but-absent);
+     * transient failures (HTTP errors, oversize bodies, exceptions) are
+     * retried on the next attempt instead of sticking for the whole session.
+     * Every outcome is recorded into [VideoDiagnostics] for the player debug
+     * line, since logcat may not be available to the user.
      */
     private suspend fun lookupCounterpart(
         activeClient: InnerTubeClient,
@@ -247,24 +265,74 @@ class InnerTubeStreamProvider internal constructor(
         synchronized(counterpartLock) {
             if (counterpartCache.containsKey(videoId)) return counterpartCache[videoId]
         }
-        val result = try {
-            val text = activeClient.nextResponseText(videoId)
-            if (text.isNullOrBlank() || text.length > MAX_NEXT_BODY_CHARS) {
-                null
-            } else {
-                parseMusicVideoCounterpart(Json.parseToJsonElement(text).jsonObject, videoId)
-            }
+        val response = try {
+            activeClient.nextResponse(videoId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            VideoDiagnostics.recordCounterpart("error:${error::class.simpleName}")
+            return null
+        }
+        if (response.status !in 200..299) {
+            VideoDiagnostics.recordCounterpart("http:${response.status}")
+            return null
+        }
+        val text = response.body
+        if (text.isNullOrBlank()) {
+            VideoDiagnostics.recordCounterpart("empty")
+            return null
+        }
+        if (text.length > MAX_NEXT_BODY_CHARS) {
+            VideoDiagnostics.recordCounterpart("oversize")
+            return null
+        }
+        val root = try {
+            Json.parseToJsonElement(text).jsonObject
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            VideoDiagnostics.recordCounterpart("parse:${error::class.simpleName}")
+            return null
+        }
+        val parsed = parseMusicVideoCounterpart(root, videoId)
+        VideoDiagnostics.recordCounterpart(if (parsed != null) "found" else "notfound")
+        synchronized(counterpartLock) {
+            counterpartCache.remove(videoId)
+            counterpartCache[videoId] = parsed
+            LruPolicy.trimToMax(counterpartCache, MAX_COUNTERPART_ENTRIES)
+        }
+        return parsed
+    }
+
+    /**
+     * Heuristic fallback (Metrolist's secondary strategy): search videos for
+     * the song's official music video using metadata from its own extraction.
+     */
+    private suspend fun heuristicMusicVideoId(
+        activeClient: InnerTubeClient,
+        song: ExtractedStream,
+        songVideoId: String,
+    ): String? {
+        val metadata = song.mediaMetadata ?: return null
+        val title = metadata.title?.takeIf { it.isNotBlank() } ?: return null
+        val artist = metadata.author.orEmpty()
+        val query = "$title $artist official music video".trim()
+        val candidates = try {
+            activeClient.searchVideoCandidates(query)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
-            null
+            return null
         }
-        synchronized(counterpartLock) {
-            counterpartCache.remove(videoId)
-            counterpartCache[videoId] = result
-            LruPolicy.trimToMax(counterpartCache, MAX_COUNTERPART_ENTRIES)
-        }
-        return result
+        val selected = selectMusicVideoCandidate(
+            candidates = candidates,
+            sourceVideoId = songVideoId,
+            title = title,
+            artist = artist,
+            durationSeconds = metadata.durationSeconds,
+        )
+        if (selected != null) VideoDiagnostics.recordCounterpart("heuristic")
+        return selected
     }
 
     private fun cacheKey(videoId: String, wantVideo: Boolean): String =
@@ -275,7 +343,7 @@ class InnerTubeStreamProvider internal constructor(
         const val MAX_VIDEO_HEIGHT = 720
         private const val VIDEO_KEY_SUFFIX = "#video"
         private const val MAX_COUNTERPART_ENTRIES = 256
-        private const val MAX_NEXT_BODY_CHARS = 4_000_000
+        private const val MAX_NEXT_BODY_CHARS = 16_000_000
     }
 }
 
