@@ -2,8 +2,6 @@ package com.tamamusic.player
 
 import android.content.ComponentName
 import android.content.Context
-import android.graphics.SurfaceTexture
-import android.view.Surface
 import android.view.TextureView
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -123,7 +121,6 @@ class PlayerManager(
     private var sleepJob: Job? = null
     private var queueSyncJob: Job? = null
     private var videoTextureView: TextureView? = null
-    private var videoSurface: Surface? = null
     private var lastVideoTrackId: String? = null
 
     private data class PendingPlay(val tracks: List<Track>, val index: Int, val sourceTag: String? = null)
@@ -163,6 +160,8 @@ class PlayerManager(
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (!videoModeOn() || videoTextureView == null) return
+            if (_state.value.videoNotice != null) return
             if (videoSize.width <= 0 || videoSize.height <= 0) return
             _state.update {
                 if (it.videoWidth == videoSize.width && it.videoHeight == videoSize.height) it
@@ -206,7 +205,8 @@ class PlayerManager(
                     val connectedController = future.get()
                     controller = connectedController
                     connectedController.addListener(playerListener)
-                    videoSurface?.let(connectedController::setVideoSurface)
+                    videoTextureView?.let(connectedController::setVideoTextureView)
+                    setVideoTrackEnabled(videoTextureView != null)
                     _state.update { it.copy(connected = true) }
                     refresh(connectedController)
                     pendingPlay?.let { pending ->
@@ -445,6 +445,10 @@ class PlayerManager(
                 runCatching { preferencesStore?.setVideoModeEnabled(enabled) }
             }
         }
+        if (!enabled) {
+            videoTextureView?.let { view -> controller?.clearVideoTextureView(view) }
+            setVideoTrackEnabled(false)
+        }
         rebuildTimelineForVideoMode()
         if (enabled) {
             _state.value.currentTrack?.let { current ->
@@ -456,55 +460,26 @@ class PlayerManager(
     }
 
     /**
-     * Attaches the player screen's [TextureView]. The view's SurfaceTexture is
-     * bridged to ExoPlayer and released again when the screen closes, so audio
-     * keeps playing without paying for a video stream nobody can see.
+     * Attaches the player screen's [TextureView]. MediaController bridges the
+     * view's SurfaceTexture to ExoPlayer and releases it when the screen
+     * closes, so audio keeps playing without fetching a video nobody can see.
      */
     fun attachVideoTexture(view: TextureView?) {
         if (videoTextureView === view) return
-        detachVideoTexture()
-        if (view == null) return
-        videoTextureView = view
-        view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                attachVideoSurfaceTexture(texture)
-            }
-
-            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
-
-            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                detachVideoSurface()
-                return true
-            }
-
-            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+        videoTextureView?.let { previous ->
+            controller?.clearVideoTextureView(previous)
         }
-        view.surfaceTexture?.let(::attachVideoSurfaceTexture)
-    }
-
-    private fun attachVideoSurfaceTexture(texture: SurfaceTexture) {
-        controller?.clearVideoSurface()
-        videoSurface?.release()
-        val surface = Surface(texture)
-        videoSurface = surface
+        videoTextureView = view
+        val activeController = controller
+        if (view == null) {
+            // Nothing renders the clip any more; stop loading video samples and
+            // forget the size so the next open starts from artwork again.
+            setVideoTrackEnabled(false)
+            _state.update { it.copy(videoWidth = 0, videoHeight = 0) }
+            return
+        }
         setVideoTrackEnabled(true)
-        controller?.setVideoSurface(surface)
-    }
-
-    private fun detachVideoTexture() {
-        videoTextureView?.surfaceTextureListener = null
-        videoTextureView = null
-        detachVideoSurface()
-    }
-
-    private fun detachVideoSurface() {
-        controller?.clearVideoSurface()
-        videoSurface?.release()
-        videoSurface = null
-        // Nothing renders the clip any more; stop loading video samples and
-        // forget the size so the next open starts from artwork again.
-        setVideoTrackEnabled(false)
-        _state.update { it.copy(videoWidth = 0, videoHeight = 0) }
+        activeController?.setVideoTextureView(view)
     }
 
     private fun setVideoTrackEnabled(enabled: Boolean) {
@@ -675,6 +650,7 @@ class PlayerManager(
             }
         }
 
+        val surfaceVideoSize = player.videoSize
         _state.update { current ->
             current.copy(
                 connected = true,
@@ -693,6 +669,16 @@ class PlayerManager(
                 bufferedPositionMs = player.bufferedPosition
                     .takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L } ?: 0L,
                 playbackSpeed = player.playbackParameters.speed.takeIf { it > 0f } ?: 1f,
+                videoWidth = if (videoModeOn() && videoTextureView != null) {
+                    surfaceVideoSize.width.coerceAtLeast(0)
+                } else {
+                    0
+                },
+                videoHeight = if (videoModeOn() && videoTextureView != null) {
+                    surfaceVideoSize.height.coerceAtLeast(0)
+                } else {
+                    0
+                },
             )
         }
     }

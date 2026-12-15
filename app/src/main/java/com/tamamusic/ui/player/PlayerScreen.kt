@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -98,7 +100,7 @@ fun PlayerScreen(
     onShareClick: (() -> Unit)? = null,
     onPlayNextClick: (() -> Unit)? = null,
     onAddToQueueClick: (() -> Unit)? = null,
-    onToggleVideoMode: () -> Unit = {},
+    onVideoModeChange: (Boolean) -> Unit = {},
     onVideoSurfaceChanged: (TextureView?) -> Unit = {},
     positionState: State<Long>,
     modifier: Modifier = Modifier,
@@ -111,8 +113,13 @@ fun PlayerScreen(
     val normalizedTitle = track.title.trim().lowercase()
     val normalizedAlbum = track.album?.trim()?.lowercase().orEmpty()
     val showAlbum = normalizedAlbum.isNotBlank() && normalizedAlbum != normalizedTitle
+    val videoStatus = videoModeStatus(
+        enabled = state.videoModeEnabled,
+        videoWidth = state.videoWidth,
+        notice = state.videoNotice,
+    )
     // Match the real clip once its size is known; until then keep the square.
-    val videoAspect = if (state.videoModeEnabled && state.videoWidth > 0 && state.videoHeight > 0) {
+    val videoAspect = if (videoStatus == VideoModeStatus.READY && state.videoHeight > 0) {
         state.videoWidth.toFloat() / state.videoHeight.toFloat()
     } else {
         1f
@@ -184,25 +191,6 @@ fun PlayerScreen(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(
-                    onClick = onToggleVideoMode,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (state.videoModeEnabled) R.drawable.ic_video_off else R.drawable.ic_video,
-                        ),
-                        contentDescription = stringResource(
-                            if (state.videoModeEnabled) {
-                                R.string.player_video_disable
-                            } else {
-                                R.string.player_video_enable
-                            },
-                        ),
-                        tint = if (state.videoModeEnabled) Gold else Cream,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
                 Box {
                     IconButton(
                         onClick = { showPlayerMenu = true },
@@ -259,6 +247,14 @@ fun PlayerScreen(
                 }
             }
 
+            AudioVideoSwitch(
+                videoEnabled = state.videoModeEnabled,
+                onModeChange = onVideoModeChange,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 2.dp, bottom = 8.dp),
+            )
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -289,9 +285,9 @@ fun PlayerScreen(
                             placeholderIconSize = 72.dp,
                             requestSizePx = 1024,
                         )
-                        if (state.videoModeEnabled) {
+                        if (videoStatus == VideoModeStatus.PREPARING || videoStatus == VideoModeStatus.READY) {
                             VideoSurface(
-                                visible = state.videoWidth > 0,
+                                visible = videoStatus == VideoModeStatus.READY,
                                 onSurfaceChanged = onVideoSurfaceChanged,
                                 modifier = Modifier
                                     .matchParentSize()
@@ -310,13 +306,26 @@ fun PlayerScreen(
                                 ),
                         )
                     }
-                    if (state.videoModeEnabled && state.videoNotice != null) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = state.videoNotice,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Muted,
-                        )
+                    when (videoStatus) {
+                        VideoModeStatus.PREPARING -> {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.player_video_preparing),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+
+                        VideoModeStatus.UNAVAILABLE -> {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = state.videoNotice.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+
+                        else -> Unit
                     }
                     Spacer(Modifier.height(30.dp))
                     Text(
@@ -729,6 +738,74 @@ private fun PlayerErrorCard(
             Spacer(Modifier.width(12.dp))
             RetryButton(onClick = onRetry, label = stringResource(R.string.retry_short))
         }
+    }
+}
+
+/**
+ * Audio | Video segmented control. The active segment reads as a light pill on
+ * the dark panel, so the mode is obvious without an extra icon in the top bar.
+ */
+@Composable
+private fun AudioVideoSwitch(
+    videoEnabled: Boolean,
+    onModeChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(percent = 50),
+        color = InkRaised.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, Hairline),
+    ) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ModeSegment(
+                iconRes = R.drawable.ic_audio_lines,
+                label = stringResource(R.string.player_mode_audio),
+                selected = !videoEnabled,
+                onClick = { onModeChange(false) },
+            )
+            ModeSegment(
+                iconRes = R.drawable.ic_video_play,
+                label = stringResource(R.string.player_mode_video),
+                selected = videoEnabled,
+                onClick = { onModeChange(true) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeSegment(
+    iconRes: Int,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(percent = 50)
+    val contentColor = if (selected) Ink else Cream.copy(alpha = 0.72f)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) Cream else Color.Transparent)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = contentColor,
+        )
     }
 }
 

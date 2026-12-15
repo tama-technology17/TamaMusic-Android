@@ -273,8 +273,9 @@
     <string name="lyrics_level_line">Per baris</string>
     <string name="player_sleep_minutes">%1$d menit</string>
     <string name="player_overflow_menu">Menu pemutar</string>
-    <string name="player_video_enable">Tampilkan video</string>
-    <string name="player_video_disable">Sembunyikan video</string>
+    <string name="player_mode_audio">Audio</string>
+    <string name="player_mode_video">Video</string>
+    <string name="player_video_preparing">Menyiapkan video…</string>
     <string name="player_menu_about">Tentang lagu</string>
     <string name="player_menu_lyrics_settings">Pengaturan lirik</string>
     <string name="player_menu_sleep_section">Timer tidur</string>

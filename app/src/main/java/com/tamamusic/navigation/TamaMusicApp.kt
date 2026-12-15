@@ -506,8 +506,8 @@ fun TamaMusicApp(container: AppContainer) {
                 onAddToQueueClick = currentTrack?.let { track ->
                     { playerManager.addToQueue(track) }
                 },
-                onToggleVideoMode = {
-                    playerManager.setVideoMode(!playerState.videoModeEnabled)
+                onVideoModeChange = { enabled ->
+                    playerManager.setVideoMode(enabled)
                 },
                 onVideoSurfaceChanged = { view ->
                     playerManager.attachVideoTexture(view)
