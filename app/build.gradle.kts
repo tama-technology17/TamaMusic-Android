@@ -33,8 +33,8 @@ android {
         applicationId = "com.tamamusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.6.4"
+        versionCode = 7
+        versionName = "1.6.5"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -122,6 +122,7 @@ dependencies {
     implementation(libs.ktor.client.okhttp)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.lyrics.core)
     implementation(libs.innertubex)

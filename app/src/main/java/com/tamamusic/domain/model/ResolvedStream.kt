@@ -13,12 +13,16 @@ sealed interface ResolvedStream {
     val durationMs: Long?
     val mimeType: String?
 
+    /** Set when this video stream came from the official music video counterpart. */
+    val counterpartVideoId: String? get() = null
+
     data class Direct(
         val url: String,
         val headers: Map<String, String>,
         override val contentLengthBytes: Long?,
         override val durationMs: Long?,
         override val mimeType: String?,
+        override val counterpartVideoId: String? = null,
     ) : ResolvedStream
 
     data class Sabr(
@@ -26,6 +30,8 @@ sealed interface ResolvedStream {
         override val contentLengthBytes: Long?,
         override val durationMs: Long?,
         override val mimeType: String?,
+        override val counterpartVideoId: String? = null,
+        val positionMap: CounterpartPositionMap? = null,
     ) : ResolvedStream {
         /**
          * SABR is addressed by playback time, while ExoPlayer re-opens a progressive

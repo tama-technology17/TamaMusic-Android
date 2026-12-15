@@ -23,6 +23,8 @@ import com.metrolist.innertubex.pages.watchQueue
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 
 /**
  * Owns the single InnerTubeX/Ktor stack for the process.
@@ -51,6 +53,22 @@ class InnerTubeClient {
     )
 
     val extractor: InnerTubeExtractor = InnerTubeExtractor(configParser, cipherService, innerTube)
+
+    /**
+     * Raw /next response body for [videoId] (used to find the official music
+     * video counterpart), or null on any failure. Body is capped by callers.
+     */
+    suspend fun nextResponseText(videoId: String): String? {
+        val response = innerTube.next(
+            com.metrolist.innertubex.models.YouTubeClient.WEB_REMIX,
+            videoId,
+            null,
+            params = null,
+            continuation = null,
+        )
+        if (!response.status.isSuccess()) return null
+        return response.bodyAsText()
+    }
 
     suspend fun browseHome(params: String? = null) = innerTube.home(params)
 

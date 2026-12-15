@@ -90,8 +90,14 @@ internal class TrackDataSource(
                 "mime=${resolved.mimeType} length=${resolved.contentLengthBytes}",
         )
         if (video) {
+            val isSabr = resolved is ResolvedStream.Sabr
             VideoDiagnostics.recordOpen(
-                kind = if (resolved is ResolvedStream.Sabr) "sabr" else "direct",
+                kind = when {
+                    resolved.counterpartVideoId != null && isSabr -> "mv-sabr"
+                    resolved.counterpartVideoId != null -> "mv-direct"
+                    isSabr -> "sabr"
+                    else -> "direct"
+                },
                 poTokenPresent = if (resolved is ResolvedStream.Sabr) {
                     resolved.bootstrap.poToken != null
                 } else {

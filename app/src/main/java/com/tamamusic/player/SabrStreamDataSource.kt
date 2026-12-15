@@ -96,14 +96,24 @@ internal class SabrStreamDataSource(
                 // A re-open at offset 0 always serves the init chunk (fresh
                 // extractor state); a seek re-open skips it and prerolls.
                 val effectiveSkipInit = skipInitialization && startBytePosition > 0L
-                val producerStartMs = producerStartTimeMs(startTimeMs, effectiveSkipInit)
+                // Counterpart streams live on the music video's timeline:
+                // map song positions into it before preroll/fetching.
+                val mappedStartMs = stream.positionMap?.mapPosition(startTimeMs) ?: startTimeMs
+                val producerStartMs = producerStartTimeMs(mappedStartMs, effectiveSkipInit)
                 loggedFirstChunk = false
                 Log.d(
                     VIDEO_LOG_TAG,
                     "sabr producer start video=$video bytePos=$startBytePosition " +
                         "startMs=$startTimeMs producerStartMs=$producerStartMs skipInit=$effectiveSkipInit",
                 )
-                val positionSupplier: () -> Long = playbackPosition?.supplier() ?: { producerStartMs }
+                val positionMap = stream.positionMap
+                val positionSupplier: () -> Long = playbackPosition?.let { holder ->
+                    if (positionMap != null) {
+                        ({ positionMap.mapPosition(holder.positionMs) })
+                    } else {
+                        holder.supplier()
+                    }
+                } ?: { producerStartMs }
                 val chunkFlow = if (video) {
                     SabrVideoStream(
                         httpClient = httpClient,
