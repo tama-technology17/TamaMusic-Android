@@ -45,6 +45,12 @@ object VideoDiagnostics {
     @Volatile
     private var musicVideoFailureClass: String? = null
 
+    @Volatile
+    private var wrapperCount: Int? = null
+
+    @Volatile
+    private var heuristicInfo: String? = null
+
     fun recordOpen(videoId: String, kind: String, poTokenPresent: Boolean?) {
         this.videoId = videoId
         streamKind = kind
@@ -77,6 +83,14 @@ object VideoDiagnostics {
         musicVideoFailureClass = className
     }
 
+    fun recordWrappers(count: Int) {
+        wrapperCount = count
+    }
+
+    fun recordHeuristic(info: String) {
+        heuristicInfo = info
+    }
+
     /** Clears per-track facts so a new track never inherits the old summary. */
     fun reset() {
         videoId = null
@@ -90,6 +104,8 @@ object VideoDiagnostics {
         loadErrorClass = null
         producerFailureClass = null
         musicVideoFailureClass = null
+        wrapperCount = null
+        heuristicInfo = null
     }
 
     /** Summary only when the recorded facts belong to [trackId]. */
@@ -98,7 +114,8 @@ object VideoDiagnostics {
 
     fun summary(): String {
         if (streamKind == null && counterpartState == null && loadErrorClass == null &&
-            producerFailureClass == null && playerErrorCode == null && musicVideoFailureClass == null
+            producerFailureClass == null && playerErrorCode == null && musicVideoFailureClass == null &&
+            wrapperCount == null && heuristicInfo == null
         ) {
             return ""
         }
@@ -113,6 +130,8 @@ object VideoDiagnostics {
             loadErrorClass = loadErrorClass,
             producerFailureClass = producerFailureClass,
             musicVideoFailureClass = musicVideoFailureClass,
+            wrapperCount = wrapperCount,
+            heuristicInfo = heuristicInfo,
         )
     }
 }
@@ -128,6 +147,8 @@ internal fun buildVideoDiagnosticsSummary(
     loadErrorClass: String?,
     producerFailureClass: String?,
     musicVideoFailureClass: String?,
+    wrapperCount: Int? = null,
+    heuristicInfo: String? = null,
 ): String {
     val token = when (poTokenPresent) {
         true -> "ada"
@@ -139,5 +160,6 @@ internal fun buildVideoDiagnosticsSummary(
         "type=${targetType ?: "-"} map=${mapKind ?: "-"} durDiff=$diff " +
         "playerErr=${playerErrorCode?.toString() ?: "-"} " +
         "loadErr=${loadErrorClass ?: "-"} prodErr=${producerFailureClass ?: "-"} " +
-        "mvFail=${musicVideoFailureClass ?: "-"}"
+        "mvFail=${musicVideoFailureClass ?: "-"} wr=${wrapperCount?.toString() ?: "-"} " +
+        "heur=${heuristicInfo ?: "-"}"
 }

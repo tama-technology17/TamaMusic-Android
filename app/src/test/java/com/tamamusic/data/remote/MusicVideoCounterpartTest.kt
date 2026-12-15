@@ -78,6 +78,25 @@ class MusicVideoCounterpartTest {
     }
 
     @Test
+    fun officialEntryWinsOverEarlierNonVideoEntry() {
+        val root = Json.parseToJsonElement(
+            """
+            {"contents":{"playlistPanelVideoWrapperRenderer":{
+              "primaryRenderer":{"playlistPanelVideoRenderer":{"videoId":"song1"}},
+              "counterpart":[
+                {"counterpartRenderer":{"playlistPanelVideoRenderer":{"videoId":"atv1"}},"musicVideoType":"ATV"},
+                {"counterpartRenderer":{"playlistPanelVideoRenderer":{"videoId":"mv1"}},"musicVideoType":"OMV"}
+              ]
+            }}}
+            """.trimIndent(),
+        ).jsonObject
+
+        val result = parseMusicVideoCounterpart(root, sourceVideoId = "song1")
+
+        assertEquals("mv1", result?.targetVideoId)
+    }
+
+    @Test
     fun noCounterpartEntryReturnsNull() {
         val root = Json.parseToJsonElement("""{"contents":{"playlistPanelRenderer":{"contents":[]}}}""").jsonObject
 

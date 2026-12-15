@@ -44,10 +44,6 @@ internal fun parseMusicVideoCounterpart(
             val type = counterpart.findMusicVideoType()
             if (!isVideoMusicVideoType(type)) continue
             val segments = counterpart.parseSegments(forward = true)
-            // A present-but-unparseable segment map means the edits differ in
-            // a way we cannot honor; skip this entry instead of assuming
-            // identity timing.
-            if (counterpart["segmentMap"] != null && segments.isEmpty()) continue
             found += MusicVideoCounterpart(
                 targetVideoId = counterpartId,
                 positionMap = segments.takeIf { it.isNotEmpty() }?.let(::CounterpartPositionMap),
@@ -58,6 +54,10 @@ internal fun parseMusicVideoCounterpart(
     // Prefer an explicitly official rendition when the panel lists several.
     return found.firstOrNull { isOfficialType(it.targetMusicVideoType) } ?: found.firstOrNull()
 }
+
+/** Number of playlist-panel wrappers in a /next response (diagnostics). */
+internal fun countPlaylistPanelWrappers(root: JsonObject): Int =
+    root.findObjects("playlistPanelVideoWrapperRenderer").count()
 
 private fun isOfficialType(raw: String?): Boolean {
     val type = raw?.uppercase() ?: return false
@@ -97,15 +97,16 @@ data class VideoSearchCandidate(
 )
 
 /**
- * Heuristic counterpart pick, aligned with Metrolist's matcher semantics:
- * title must match (exact/contained/fuzzy), artist must match, known
- * non-official variants (karaoke/cover/live/sped-up/...) are disqualified,
- * and only two tiers are ever accepted -- an official music video (OMV)
- * first, then a lyric video. Duration is a compatibility check (unknown on
- * either side is neutral; both known must be within MAX_DURATION_DIFF_SECONDS),
- * never a requirement for metadata fields search results may not carry.
- * Anything else returns null so the caller falls back to the song's own
- * stream instead of playing an unrelated video.
+ * Heuristic counterpart picks, aligned with Metrolist's matcher semantics:
+ * candidates are scored (official type, exact/contained/fuzzy title, artist,
+ * duration closeness, lyric keyword) with hard disqualification for known
+ * non-official variants and exclusion of audio-track (ATV) visualizers.
+ * A pick is only returned when it is strong enough: an official music
+ * video, a lyric video, or a generic video whose core title matches
+ * exactly, whose artist list matches, and whose known duration is within
+ * [GENERIC_TIER_MAX_DURATION_DIFF_SECONDS] of the song. Anything else
+ * returns an empty list so the caller falls back to the song's own stream
+ * instead of playing an unrelated video.
  */
 internal fun selectMusicVideoCandidate(
     candidates: List<VideoSearchCandidate>,
@@ -116,7 +117,7 @@ internal fun selectMusicVideoCandidate(
 ): String? = selectMusicVideoCandidates(candidates, sourceVideoId, title, artist, durationSeconds)
     .firstOrNull()
 
-/** All acceptable heuristic picks, official tier first (search order preserved). */
+/** All acceptable heuristic picks, best score first (search order breaks ties). */
 internal fun selectMusicVideoCandidates(
     candidates: List<VideoSearchCandidate>,
     sourceVideoId: String,
@@ -130,53 +131,128 @@ internal fun selectMusicVideoCandidates(
     val songTitle = normalize(title)
     val songArtist = normalize(artist)
     if (songTitle.isEmpty()) return emptyList()
+    val coreSongTitle = cleanCoreTitle(songTitle)
 
-    fun titleMatches(candidate: VideoSearchCandidate): Boolean {
-        val candidateTitle = normalize(candidate.title)
-        if (candidateTitle.isEmpty()) return false
-        if (candidateTitle.contains(songTitle)) return true
-        if (candidateTitle.length >= 3 && songTitle.contains(candidateTitle)) return true
-        return levenshteinSimilarity(candidateTitle, songTitle) >= 0.80
+    fun titleScore(candidateTitle: String): Int = when {
+        candidateTitle == songTitle || cleanCoreTitle(candidateTitle) == coreSongTitle -> SCORE_EXACT_TITLE
+        candidateTitle.contains(songTitle) -> SCORE_TITLE_CONTAINS
+        candidateTitle.isNotEmpty() && candidateTitle.length >= 3 && songTitle.contains(candidateTitle) -> SCORE_TITLE_CONTAINS
+        levenshteinSimilarity(candidateTitle, songTitle) >= 0.80 -> SCORE_TITLE_CONTAINS
+        else -> -1
     }
 
-    fun artistMatches(candidate: VideoSearchCandidate): Boolean {
+    fun artistListMatches(candidate: VideoSearchCandidate): Boolean {
         if (songArtist.isEmpty()) return true
-        val artistInList = candidate.artists.any { artistRef ->
+        return candidate.artists.any { artistRef ->
             val normalized = normalize(artistRef)
             normalized.isNotEmpty() &&
                 (normalized == songArtist || normalized.contains(songArtist) || songArtist.contains(normalized))
         }
-        return artistInList || normalize(candidate.title).contains(songArtist)
+    }
+
+    fun artistMatches(candidate: VideoSearchCandidate): Boolean =
+        artistListMatches(candidate) || normalize(candidate.title).contains(songArtist)
+
+    fun durationDiff(candidate: VideoSearchCandidate): Long? {
+        val candidateDuration = candidate.durationSeconds?.toLong() ?: return null
+        val songDuration = durationSeconds ?: return null
+        return kotlin.math.abs(candidateDuration - songDuration)
     }
 
     fun durationCompatible(candidate: VideoSearchCandidate): Boolean {
-        val candidateDuration = candidate.durationSeconds?.toLong() ?: return true
-        val songDuration = durationSeconds ?: return true
-        return kotlin.math.abs(candidateDuration - songDuration) <= MAX_DURATION_DIFF_SECONDS
+        val diff = durationDiff(candidate) ?: return true
+        return diff <= MAX_DURATION_DIFF_SECONDS
     }
 
     fun isDisqualified(candidate: VideoSearchCandidate): Boolean {
         val candidateTitle = normalize(candidate.title)
         return DISQUALIFYING_VARIANTS.any { variant ->
-            variant in candidateTitle && variant !in songTitle
+            Regex("\\b${Regex.escape(variant)}\\b").containsMatchIn(candidateTitle) &&
+                !Regex("\\b${Regex.escape(variant)}\\b").containsMatchIn(songTitle)
         }
     }
 
+    fun typeOf(candidate: VideoSearchCandidate): String =
+        candidate.musicVideoType?.uppercase().orEmpty()
+
     fun isOfficial(candidate: VideoSearchCandidate): Boolean {
-        val type = candidate.musicVideoType?.uppercase() ?: return false
-        return type.contains("OMV") || type.contains("OFFICIAL")
+        if (isOfficialType(candidate.musicVideoType)) return true
+        val normalizedTitle = normalize(candidate.title)
+        return normalizedTitle.contains("official") &&
+            (normalizedTitle.contains("music video") || normalizedTitle.contains("video"))
     }
+
+    fun isAtv(candidate: VideoSearchCandidate): Boolean =
+        typeOf(candidate).let { it.contains("ATV") && !it.contains("OMV") }
+
+    fun isPodcast(candidate: VideoSearchCandidate): Boolean =
+        typeOf(candidate).contains("PODCAST")
 
     fun isLyric(candidate: VideoSearchCandidate): Boolean =
         normalize(candidate.title).contains("lyric")
 
-    val eligible = candidates.filter { candidate ->
-        candidate.videoId != sourceVideoId && titleMatches(candidate) &&
-            artistMatches(candidate) && durationCompatible(candidate) && !isDisqualified(candidate)
+    fun score(candidate: VideoSearchCandidate): Int {
+        var score = 0
+        val candidateTitle = normalize(candidate.title)
+        val titleScore = titleScore(candidateTitle)
+        if (titleScore < 0) return -1
+        score += titleScore
+        if (isOfficial(candidate)) score += SCORE_OFFICIAL_VIDEO
+        else if (typeOf(candidate).isNotEmpty()) score += SCORE_GENERIC_VIDEO
+        if (isLyric(candidate)) score += SCORE_LYRIC
+        if (artistMatches(candidate)) score += SCORE_ARTIST_MATCH
+        val diff = durationDiff(candidate)
+        if (diff != null && diff <= MAX_DURATION_DIFF_SECONDS) score += SCORE_DURATION_CLOSE
+        return score
     }
-    val official = eligible.filter { isOfficial(it) }
-    val lyric = eligible.filter { !isOfficial(it) && isLyric(it) }
-    return (official + lyric).map { it.videoId }
+
+    fun accepted(candidate: VideoSearchCandidate, candidateScore: Int): Boolean {
+        if (candidateScore < MIN_ACCEPT_SCORE) return false
+        if (!artistMatches(candidate)) return false
+        if (isOfficial(candidate) || isLyric(candidate)) return true
+        // Generic tier: only an exact core-title, listed-artist match with a
+        // known near-identical duration is trusted without an official mark.
+        val diff = durationDiff(candidate) ?: return false
+        val coreCandidate = cleanCoreTitle(normalize(candidate.title))
+            .removePrefix("$songArtist ")
+            .trim()
+        return coreCandidate == coreSongTitle &&
+            artistListMatches(candidate) && diff <= GENERIC_TIER_MAX_DURATION_DIFF_SECONDS
+    }
+
+    return candidates
+        .filter { candidate ->
+            candidate.videoId != sourceVideoId && !isAtv(candidate) && !isPodcast(candidate) &&
+                durationCompatible(candidate) && !isDisqualified(candidate) && titleScore(normalize(candidate.title)) >= 0
+        }
+        .map { candidate -> candidate to score(candidate) }
+        .filter { (candidate, candidateScore) -> accepted(candidate, candidateScore) }
+        .sortedByDescending { (_, candidateScore) -> candidateScore }
+        .map { (candidate, _) -> candidate.videoId }
+}
+
+private const val SCORE_EXACT_TITLE = 3
+private const val SCORE_TITLE_CONTAINS = 2
+private const val SCORE_OFFICIAL_VIDEO = 4
+private const val SCORE_GENERIC_VIDEO = 1
+private const val SCORE_LYRIC = 2
+private const val SCORE_ARTIST_MATCH = 3
+private const val SCORE_DURATION_CLOSE = 2
+private const val MIN_ACCEPT_SCORE = 7
+private const val GENERIC_TIER_MAX_DURATION_DIFF_SECONDS = 30L
+
+/** Titles with decorator phrases removed, for core-title comparisons. */
+private fun cleanCoreTitle(normalizedTitle: String): String {
+    val decorators = listOf(
+        "official music video", "official video", "official lyric video",
+        "music video", "lyric video", "lyrics video", "official audios",
+        "official audio", "full video", "official", "video", "lyrics", "lyric", "mv", "hd", "hq", "4k",
+    )
+    var result = normalizedTitle
+    for (decorator in decorators) {
+        result = result.replace(Regex("\\b${Regex.escape(decorator)}\\b"), " ")
+    }
+    return result.replace(Regex("\\s+"), " ").trim()
 }
 
 private const val MAX_DURATION_DIFF_SECONDS = 30L

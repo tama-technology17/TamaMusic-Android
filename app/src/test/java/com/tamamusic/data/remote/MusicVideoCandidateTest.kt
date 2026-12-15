@@ -77,14 +77,15 @@ class MusicVideoCandidateTest {
     }
 
     @Test
-    fun unofficialVideoWithMatchingMetadataIsRejected() {
-        // Title/artist/duration all match, but the type is neither an
-        // official music video nor a lyric video: never pick it.
+    fun genericVideoWithExactMetadataIsAccepted() {
+        // No OMV mark and no lyric keyword, but exact core title, listed
+        // artist, and identical duration: this is the same recording.
         val candidates = listOf(
             candidate("fan1", "drivers license", durationSeconds = 242, musicVideoType = "UGC"),
         )
 
-        assertNull(
+        assertEquals(
+            "fan1",
             selectMusicVideoCandidate(
                 candidates = candidates,
                 sourceVideoId = "song1",
@@ -134,6 +135,40 @@ class MusicVideoCandidateTest {
     fun karaokeVariantIsDisqualified() {
         val candidates = listOf(
             candidate("k1", "drivers license (Official Karaoke Video)", durationSeconds = 242, musicVideoType = "OMV"),
+        )
+
+        assertNull(
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun officialVideoWithWrongArtistIsRejected() {
+        val candidates = listOf(
+            candidate("mv1", "drivers license (Official Music Video)", artists = listOf("Cover Channel"), durationSeconds = 242, musicVideoType = "OMV"),
+        )
+
+        assertNull(
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun podcastCandidateIsRejected() {
+        val candidates = listOf(
+            candidate("pod1", "drivers license", durationSeconds = 242, musicVideoType = "PODCAST_EPISODE"),
         )
 
         assertNull(

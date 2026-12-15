@@ -57,10 +57,18 @@ data class CounterpartPositionMap(
         if (segments.isEmpty()) return false
         val sorted = segments.sortedBy { it.sourceStartMs }
         if (sorted.first().sourceStartMs != 0L) return false
+        var expectedStart = 0L
+        for (segment in sorted) {
+            if (segment.sourceStartMs != expectedStart) return false
+            expectedStart += segment.durationMs
+        }
         if (songDurationMs == null) return true
-        val coveredTo = sorted.last().sourceStartMs + sorted.last().durationMs
-        return coveredTo >= songDurationMs - COVERAGE_END_TOLERANCE_MS
+        return expectedStart >= songDurationMs - COVERAGE_END_TOLERANCE_MS
     }
+
+    /** Largest absolute song->MV shift across segments (0 for identity). */
+    fun maxAbsDeltaMs(): Long =
+        segments.maxOfOrNull { kotlin.math.abs(it.targetStartMs - it.sourceStartMs) } ?: 0L
 
     fun isIdentityLike(): Boolean {
         if (segments.isEmpty()) return false

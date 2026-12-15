@@ -96,7 +96,7 @@ class InnerTubeStreamProvider internal constructor(
 
         var deferred = inFlight[key]
         if (deferred == null) {
-            val created = scope.async { extract(videoId, wantVideo) }
+            val created = scope.async { extract(videoId, wantVideo, generation) }
             val raced = inFlight.putIfAbsent(key, created)
             deferred = raced ?: created
             if (raced == null) {
@@ -141,8 +141,10 @@ class InnerTubeStreamProvider internal constructor(
         synchronized(lock) {
             cache.remove(cacheKey(videoId, wantVideo))
         }
-        synchronized(counterpartLock) {
-            counterpartCache.remove(videoId)
+        if (wantVideo) {
+            synchronized(counterpartLock) {
+                counterpartCache.remove(videoId)
+            }
         }
     }
 
@@ -178,7 +180,11 @@ class InnerTubeStreamProvider internal constructor(
     private fun cacheGenerationLocked(key: String): Long =
         cacheGenerations[key]?.get() ?: 0L
 
-    private suspend fun extract(videoId: String, wantVideo: Boolean): Pair<ResolvedStream, Long> {
+    private suspend fun extract(
+        videoId: String,
+        wantVideo: Boolean,
+        generation: Long = 0L,
+    ): Pair<ResolvedStream, Long> {
         extractorOverride?.let { return it(videoId, wantVideo) }
         val activeClient = client ?: throw StreamPlaybackException(ErrorText.UNAVAILABLE)
         val hints = if (wantVideo) videoHints else audioHints
@@ -196,7 +202,7 @@ class InnerTubeStreamProvider internal constructor(
         // parallel so slow networks do not serially burn the timeout.
         val (songExtracted, lookup) = kotlinx.coroutines.coroutineScope {
             val lookupDeferred = async {
-                lookupCounterpart(activeClient, videoId)
+                lookupCounterpart(activeClient, videoId, generation)
             }
             var song: ExtractedStream? = null
             try {
@@ -236,11 +242,13 @@ class InnerTubeStreamProvider internal constructor(
         // Tier 2: heuristic search (official MV first, then lyric video).
         // A target rejected above for a non-identity Direct map is retried
         // here only with its map intact, so the rejection cannot be bypassed.
-        val heuristicTargets = songExtracted?.let {
+        val heuristicTargetsOrNull = songExtracted?.let {
             heuristicMusicVideoIds(activeClient, it, videoId)
-        }.orEmpty()
+        }
+        if (heuristicTargetsOrNull == null) mvAttemptFailed = true
+        val heuristicTargets = heuristicTargetsOrNull.orEmpty()
         for (targetId in heuristicTargets) {
-            val sameAsAuthoritative = targetId == authoritativeTarget
+            val sameAsAuthoritative = targetId == counterpart?.targetVideoId
             val result = tryExtractMusicVideo(
                 activeClient = activeClient,
                 targetId = targetId,
@@ -251,10 +259,19 @@ class InnerTubeStreamProvider internal constructor(
                 requireDurationMatch = true,
             )
             if (result != null) {
-                putCounterpart(
-                    videoId,
-                    MusicVideoCounterpart(targetVideoId = targetId, positionMap = null),
-                )
+                synchronized(counterpartLock) {
+                    val existing = counterpartCache[videoId]?.counterpart
+                    if (existing == null || existing.targetVideoId != targetId) {
+                        putCounterpart(
+                            videoId,
+                            MusicVideoCounterpart(
+                                targetVideoId = targetId,
+                                positionMap = if (sameAsAuthoritative) counterpart?.positionMap else null,
+                            ),
+                            generation,
+                        )
+                    }
+                }
                 return result
             }
             mvAttemptFailed = true
@@ -369,14 +386,17 @@ class InnerTubeStreamProvider internal constructor(
             VideoDiagnostics.recordMusicVideoFailure("PartialMap")
             return null
         }
-        // A non-identity segment map cannot be honored on Direct streams
-        // (no fetch-time mapping exists there); SABR applies it when fetching.
-        if (mvStream is ResolvedStream.Direct && positionMap != null && !positionMap.isIdentityLike()) {
+        // Fetch-time mapping cannot shift presentation timestamps, for
+        // either stream kind. A segment delta beyond a small tolerance
+        // would play permanently off-sync, so reject it and let the caller
+        // fall back instead of showing a drifted video.
+        if (positionMap != null && positionMap.maxAbsDeltaMs() > MAX_SEGMENT_DELTA_MS) {
             Log.d(
                 VIDEO_LOG_TAG,
-                "mv direct with non-identity map rejected mv=$targetId for=$sourceVideoId",
+                "mv non-identity map rejected mv=$targetId for=$sourceVideoId " +
+                    "maxDeltaMs=${positionMap.maxAbsDeltaMs()}",
             )
-            VideoDiagnostics.recordMusicVideoFailure("DirectNonIdentityMap")
+            VideoDiagnostics.recordMusicVideoFailure("NonIdentityMap")
             return null
         }
         VideoDiagnostics.recordCounterpartDetail(
@@ -435,6 +455,7 @@ class InnerTubeStreamProvider internal constructor(
     private suspend fun lookupCounterpart(
         activeClient: InnerTubeClient,
         videoId: String,
+        generation: Long,
     ): CounterpartLookup {
         synchronized(counterpartLock) {
             val entry = counterpartCache[videoId]
@@ -483,17 +504,25 @@ class InnerTubeStreamProvider internal constructor(
             VideoDiagnostics.recordCounterpart("parse:${error::class.simpleName}")
             return CounterpartLookup(null, definitive = false)
         }
+        VideoDiagnostics.recordWrappers(countPlaylistPanelWrappers(root))
         val parsed = parseMusicVideoCounterpart(root, videoId)
         Log.d(
             VIDEO_LOG_TAG,
             "counterpart lookup for=$videoId found=${parsed != null} target=${parsed?.targetVideoId}",
         )
         VideoDiagnostics.recordCounterpart(if (parsed != null) "found" else "notfound")
-        putCounterpart(videoId, parsed)
+        putCounterpart(videoId, parsed, generation)
         return CounterpartLookup(parsed, definitive = true)
     }
 
-    private fun putCounterpart(videoId: String, counterpart: MusicVideoCounterpart?) {
+    private fun putCounterpart(
+        videoId: String,
+        counterpart: MusicVideoCounterpart?,
+        generation: Long,
+    ) {
+        // An eviction during this attempt bumps the generation; a stale
+        // completion must not resurrect the evicted entry.
+        if (cacheGeneration(cacheKey(videoId, wantVideo = true)).get() != generation) return
         synchronized(counterpartLock) {
             counterpartCache.remove(videoId)
             counterpartCache[videoId] = CounterpartCacheEntry(
@@ -512,9 +541,9 @@ class InnerTubeStreamProvider internal constructor(
         activeClient: InnerTubeClient,
         song: ExtractedStream,
         songVideoId: String,
-    ): List<String> {
-        val metadata = song.mediaMetadata ?: return emptyList()
-        val title = metadata.title?.takeIf { it.isNotBlank() } ?: return emptyList()
+    ): List<String>? {
+        val metadata = song.mediaMetadata ?: return null
+        val title = metadata.title?.takeIf { it.isNotBlank() } ?: return null
         val artist = metadata.author.orEmpty()
         val query = "$title $artist official music video".trim()
         val candidates = try {
@@ -522,14 +551,18 @@ class InnerTubeStreamProvider internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
-            return emptyList()
+            return null
         }
+        VideoDiagnostics.recordHeuristic("cand=${candidates.size}")
         val selected = selectMusicVideoCandidates(
             candidates = candidates,
             sourceVideoId = songVideoId,
             title = title,
             artist = artist,
             durationSeconds = metadata.durationSeconds,
+        )
+        VideoDiagnostics.recordHeuristic(
+            "cand=${candidates.size} pick=${selected.firstOrNull() ?: "-"}",
         )
         if (selected.isNotEmpty()) {
             Log.d(VIDEO_LOG_TAG, "heuristic mv=$selected for=$songVideoId")
@@ -551,6 +584,7 @@ class InnerTubeStreamProvider internal constructor(
         private const val COUNTERPART_NEGATIVE_TTL_MS = 30 * 60_000L
         private const val COUNTERPART_POSITIVE_TTL_MS = 6 * 60 * 60_000L
         private const val MV_RETRY_TTL_MS = 30_000L
+        private const val MAX_SEGMENT_DELTA_MS = 2_000L
     }
 }
 
