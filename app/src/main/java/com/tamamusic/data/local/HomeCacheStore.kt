@@ -2,6 +2,7 @@ package com.tamamusic.data.local
 
 import android.content.Context
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.ChartRegion
@@ -82,6 +83,16 @@ class HomeCacheStore(context: Context) {
                 )
             }
             preferences[CACHE_KEY] = array.toString()
+            preferences[SAVED_AT_KEY] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun savedAtMs(): Long = dataStore.data.first()[SAVED_AT_KEY] ?: 0L
+
+    suspend fun clear() {
+        dataStore.edit { preferences ->
+            preferences.remove(CACHE_KEY)
+            preferences.remove(SAVED_AT_KEY)
         }
     }
 
@@ -90,5 +101,6 @@ class HomeCacheStore(context: Context) {
 
     private companion object {
         val CACHE_KEY = stringPreferencesKey("home_sections_json_v1")
+        val SAVED_AT_KEY = longPreferencesKey("home_saved_at_ms_v1")
     }
 }

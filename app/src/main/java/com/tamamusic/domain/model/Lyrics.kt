@@ -11,6 +11,13 @@ data class LyricsWord(
     val text: String,
     val startMs: Int,
     val endMs: Int,
+    /** Provider phonetic/romanization for this word or syllable, when the
+     *  source supplies one (TTML). Null otherwise; generation happens at
+     *  mapping time in the provider layer, never in the renderer. */
+    val phonetic: String? = null,
+    /** Separator to render before this segment's phonetic (TTML carries
+     *  apostrophes etc. between syllables). Null means a plain space. */
+    val phoneticSeparatorBefore: String? = null,
 )
 
 data class LyricsLine(
@@ -18,6 +25,9 @@ data class LyricsLine(
     val startMs: Int? = null,
     val endMs: Int? = null,
     val words: List<LyricsWord> = emptyList(),
+    /** Line-level phonetic/romanization when the source only provides one
+     *  per line (or when generated for a plain synced line). */
+    val phonetic: String? = null,
 )
 
 data class LyricsDocument(

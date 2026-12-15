@@ -1,6 +1,7 @@
 package com.tamamusic.ui.player
 
 import androidx.activity.compose.BackHandler
+import android.view.TextureView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
@@ -31,14 +32,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,12 +56,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import androidx.media3.common.Player
 import com.tamamusic.R
+import com.tamamusic.domain.model.versionLabel
 import com.tamamusic.player.PlayerUiState
 import com.tamamusic.ui.components.RetryButton
 import com.tamamusic.ui.components.TrackArtwork
@@ -91,6 +92,14 @@ fun PlayerScreen(
     onShuffleClick: () -> Unit = {},
     onRepeatClick: () -> Unit = {},
     onSleepTimerSelected: (Int) -> Unit = {},
+    onAddToPlaylist: () -> Unit = {},
+    onAboutClick: () -> Unit = {},
+    onLyricsSettingsClick: () -> Unit = {},
+    onShareClick: (() -> Unit)? = null,
+    onPlayNextClick: (() -> Unit)? = null,
+    onAddToQueueClick: (() -> Unit)? = null,
+    onToggleVideoMode: () -> Unit = {},
+    onVideoSurfaceChanged: (TextureView?) -> Unit = {},
     positionState: State<Long>,
     modifier: Modifier = Modifier,
 ) {
@@ -102,6 +111,12 @@ fun PlayerScreen(
     val normalizedTitle = track.title.trim().lowercase()
     val normalizedAlbum = track.album?.trim()?.lowercase().orEmpty()
     val showAlbum = normalizedAlbum.isNotBlank() && normalizedAlbum != normalizedTitle
+    // Match the real clip once its size is known; until then keep the square.
+    val videoAspect = if (state.videoModeEnabled && state.videoWidth > 0 && state.videoHeight > 0) {
+        state.videoWidth.toFloat() / state.videoHeight.toFloat()
+    } else {
+        1f
+    }
 
     Box(
         modifier = modifier
@@ -115,7 +130,7 @@ fun PlayerScreen(
     ) {
         if (track.artworkUrl != null) {
             AsyncImage(
-                model = ArtworkUrl.upgraded(track.artworkUrl, 1024),
+                model = ArtworkUrl.sized(track.artworkUrl, 1024),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -154,12 +169,40 @@ fun PlayerScreen(
                     onClick = onClose,
                 )
                 Spacer(Modifier.weight(1f))
-                Text(
-                    text = stringResource(R.string.player_now_playing),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Cream.copy(alpha = 0.92f),
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = stringResource(R.string.player_now_playing).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Gold.copy(alpha = 0.9f),
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(18.dp)
+                            .height(1.dp)
+                            .background(Cream.copy(alpha = 0.35f)),
+                    )
+                }
                 Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = onToggleVideoMode,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (state.videoModeEnabled) R.drawable.ic_video_off else R.drawable.ic_video,
+                        ),
+                        contentDescription = stringResource(
+                            if (state.videoModeEnabled) {
+                                R.string.player_video_disable
+                            } else {
+                                R.string.player_video_enable
+                            },
+                        ),
+                        tint = if (state.videoModeEnabled) Gold else Cream,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
                 Box {
                     IconButton(
                         onClick = { showPlayerMenu = true },
@@ -172,27 +215,46 @@ fun PlayerScreen(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    DropdownMenu(
-                        expanded = showPlayerMenu,
-                        onDismissRequest = { showPlayerMenu = false },
-                    ) {
-                        listOf(0, 15, 30, 45, 60).forEach { minutes ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (minutes == 0) {
-                                            stringResource(R.string.player_sleep_off)
-                                        } else {
-                                            stringResource(R.string.player_sleep_minutes, minutes)
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    onSleepTimerSelected(minutes)
+                    if (showPlayerMenu) {
+                        PlayerMenuSheet(
+                            track = track,
+                            sleepTimerMinutes = state.sleepTimerMinutes,
+                            onDismiss = { showPlayerMenu = false },
+                            onAddToPlaylist = {
+                                showPlayerMenu = false
+                                onAddToPlaylist()
+                            },
+                            onAbout = {
+                                showPlayerMenu = false
+                                onAboutClick()
+                            },
+                            onLyricsSettings = {
+                                showPlayerMenu = false
+                                onLyricsSettingsClick()
+                            },
+                            onSleepTimerSelected = { minutes ->
+                                onSleepTimerSelected(minutes)
+                                showPlayerMenu = false
+                            },
+                            onShare = onShareClick?.let { action ->
+                                {
                                     showPlayerMenu = false
-                                },
-                            )
-                        }
+                                    action()
+                                }
+                            },
+                            onPlayNext = onPlayNextClick?.let { action ->
+                                {
+                                    showPlayerMenu = false
+                                    action()
+                                }
+                            },
+                            onAddToQueue = onAddToQueueClick?.let { action ->
+                                {
+                                    showPlayerMenu = false
+                                    action()
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -202,28 +264,76 @@ fun PlayerScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 28.dp),
+                    .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Spacer(Modifier.height(12.dp))
-                    TrackArtwork(
-                        url = track.artworkUrl,
+                Column {
+                    Spacer(Modifier.height(10.dp))
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 336.dp)
-                            .aspectRatio(1f),
-                        cornerRadius = 26.dp,
-                        placeholderIconSize = 72.dp,
-                        requestSizePx = 1024,
-                    )
+                            .widthIn(max = 360.dp)
+                            .aspectRatio(videoAspect),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .offset(x = 8.dp, y = 8.dp)
+                                .clip(RoundedCornerShape(30.dp))
+                                .background(Gold.copy(alpha = 0.10f)),
+                        )
+                        TrackArtwork(
+                            url = track.artworkUrl,
+                            modifier = Modifier.fillMaxSize(),
+                            cornerRadius = 28.dp,
+                            placeholderIconSize = 72.dp,
+                            requestSizePx = 1024,
+                        )
+                        if (state.videoModeEnabled) {
+                            VideoSurface(
+                                visible = state.videoWidth > 0,
+                                onSurfaceChanged = onVideoSurfaceChanged,
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clip(RoundedCornerShape(28.dp)),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.72f to Color.Transparent,
+                                        1f to Ink.copy(alpha = 0.3f),
+                                    ),
+                                ),
+                        )
+                    }
+                    if (state.videoModeEnabled && state.videoNotice != null) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = state.videoNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                        )
+                    }
                     Spacer(Modifier.height(30.dp))
+                    Text(
+                        text = (
+                            track.versionLabel()
+                                ?: stringResource(R.string.player_now_playing)
+                            ).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Gold.copy(alpha = 0.85f),
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.headlineLarge,
                         color = Cream,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = if (reduceMotion) {
                             Modifier.fillMaxWidth()
@@ -236,9 +346,8 @@ fun PlayerScreen(
                     Spacer(Modifier.height(7.dp))
                     Text(
                         text = track.artist,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Muted,
-                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Gold.copy(alpha = 0.9f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -246,14 +355,13 @@ fun PlayerScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = track.album.orEmpty(),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Cream.copy(alpha = 0.85f),
-                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Muted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(26.dp))
                     Seekbar(
                         positionState = positionState,
                         durationMs = effectiveDurationMs,
@@ -261,14 +369,19 @@ fun PlayerScreen(
                         enabled = state.errorMessage.isNullOrBlank(),
                         onSeek = onSeek,
                     )
-                    Spacer(Modifier.height(16.dp))
-                    PlaybackControls(
-                        state = state,
-                        onTogglePlayPause = onTogglePlayPause,
-                        onNext = onNext,
-                        onPrevious = onPrevious,
-                    )
                     Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        PlaybackControls(
+                            state = state,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                        )
+                    }
+                    Spacer(Modifier.height(20.dp))
                     PlayerActionRow(
                         state = state,
                         isFavorite = isFavorite,
@@ -285,7 +398,7 @@ fun PlayerScreen(
                             onRetry = onRetry,
                         )
                     }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(22.dp))
                 }
             }
         }
@@ -616,5 +729,32 @@ private fun PlayerErrorCard(
             Spacer(Modifier.width(12.dp))
             RetryButton(onClick = onRetry, label = stringResource(R.string.retry_short))
         }
+    }
+}
+
+/**
+ * Hosts the ExoPlayer video surface. The factory runs once per composition,
+ * and leaving the composition detaches the surface so audio keeps playing
+ * without a decoder writing to an abandoned view. The view stays transparent
+ * until the clip reports its size, so the artwork remains visible meanwhile.
+ */
+@Composable
+private fun VideoSurface(
+    visible: Boolean,
+    onSurfaceChanged: (TextureView?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AndroidView(
+        factory = { context ->
+            TextureView(context).apply {
+                alpha = if (visible) 1f else 0f
+                onSurfaceChanged(this)
+            }
+        },
+        update = { view -> view.alpha = if (visible) 1f else 0f },
+        modifier = modifier,
+    )
+    DisposableEffect(Unit) {
+        onDispose { onSurfaceChanged(null) }
     }
 }

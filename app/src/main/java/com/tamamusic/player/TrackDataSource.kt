@@ -25,18 +25,23 @@ import java.io.IOException
 class TrackDataSourceFactory(
     private val streamProvider: StreamProvider,
     private val httpClient: HttpClient,
+    private val audioCacheHolder: AudioCacheHolder? = null,
 ) : DataSource.Factory {
-    override fun createDataSource(): DataSource = TrackDataSource(streamProvider, httpClient)
+    override fun createDataSource(): DataSource =
+        TrackDataSource(streamProvider, httpClient, audioCacheHolder)
 }
 
 /**
- * Resolves `tamamusic://stream/<videoId>` right before playback, so signed URLs
- * never need to be stored in the media queue and can always be refreshed.
+ * Resolves `tamamusic://stream/<videoId>` (audio) or
+ * `tamamusic-video://stream/<videoId>` (video-only) right before playback, so
+ * signed URLs never need to be stored in the media queue and can always be
+ * refreshed.
  */
 @UnstableApi
 internal class TrackDataSource(
     private val streamProvider: StreamProvider,
     private val httpClient: HttpClient,
+    private val audioCacheHolder: AudioCacheHolder? = null,
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var upstream: DataSource? = null
@@ -45,13 +50,14 @@ internal class TrackDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
+        val video = dataSpec.uri.scheme == VIDEO_SCHEME
         val videoId = dataSpec.uri.lastPathSegment?.takeIf { it.isNotBlank() }
             ?: throw PlaybackIOException(ErrorText.GENERIC)
 
         val resolved = try {
             runBlocking {
                 withTimeout(RESOLVE_TIMEOUT_MS) {
-                    streamProvider.resolve(videoId)
+                    streamProvider.resolve(videoId, wantVideo = video)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -67,31 +73,49 @@ internal class TrackDataSource(
 
         val source: DataSource = when (resolved) {
             is ResolvedStream.Direct -> {
-                val httpDataSource = DefaultHttpDataSource.Factory()
+                val httpFactory = DefaultHttpDataSource.Factory()
                     .setDefaultRequestProperties(resolved.headers)
                     .setConnectTimeoutMs(20_000)
                     .setReadTimeoutMs(25_000)
                     .setAllowCrossProtocolRedirects(true)
-                    .createDataSource()
+
+                // Byte-cache progressive audio streams under the video id so
+                // replays and seeks are served from disk. Video is never cached:
+                // it is large and only useful while the player screen is open.
+                val sourceFactory = if (video) {
+                    httpFactory
+                } else {
+                    audioCacheHolder?.wrapDataSource(videoId, httpFactory) ?: httpFactory
+                }
+                val cachingSource = sourceFactory.createDataSource()
 
                 val directSpec = dataSpec.buildUpon()
                     .setUri(resolved.url.toUri())
+                    .apply {
+                        val knownLength = resolved.contentLengthBytes
+                        if (knownLength != null && knownLength > 0L &&
+                            dataSpec.length == C.LENGTH_UNSET.toLong()
+                        ) {
+                            setLength(knownLength)
+                        }
+                    }
                     .build()
 
                 try {
-                    bytesRemaining = httpDataSource.open(directSpec)
+                    bytesRemaining = cachingSource.open(directSpec)
                 } catch (error: Throwable) {
-                    httpDataSource.close()
+                    cachingSource.close()
                     throw PlaybackIOException(error.toUserMessage(), error)
                 }
-                httpDataSource
+                cachingSource
             }
 
             is ResolvedStream.Sabr -> {
-                val sabrDataSource = SabrAudioDataSource(
+                val sabrDataSource = SabrStreamDataSource(
                     httpClient = httpClient,
                     stream = resolved,
                     uri = dataSpec.uri,
+                    video = video,
                 )
                 try {
                     bytesRemaining = sabrDataSource.open(dataSpec)

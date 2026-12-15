@@ -5,9 +5,13 @@ import com.metrolist.innertubex.pages.AlbumItem
 import com.metrolist.innertubex.pages.ArtistItem
 import com.metrolist.innertubex.pages.PlaylistItem
 import com.metrolist.innertubex.pages.SongItem
+import com.tamamusic.data.local.DetailCacheStore
 import com.tamamusic.data.local.HomeCacheStore
 import com.tamamusic.data.local.ListeningHistoryStore
 import com.tamamusic.data.local.PreferencesStore
+import com.tamamusic.data.local.SearchCachePolicy
+import com.tamamusic.data.local.SearchCacheStore
+import com.tamamusic.data.local.TrackCacheStore
 import com.tamamusic.data.remote.InnerTubeClient
 import com.tamamusic.domain.model.AlbumDetail
 import com.tamamusic.domain.model.AlbumPreview
@@ -20,6 +24,7 @@ import com.tamamusic.domain.model.ChartRegion
 import com.tamamusic.domain.model.ErrorText
 import com.tamamusic.domain.model.HomeSection
 import com.tamamusic.domain.model.HomeSectionKind
+import com.tamamusic.domain.model.OriginalityFilter
 import com.tamamusic.domain.model.RecommendationGrouping
 import com.tamamusic.domain.model.SearchCandidate
 import com.tamamusic.domain.model.SearchRanker
@@ -43,6 +48,12 @@ interface MusicRepository {
     suspend fun albumDetail(albumId: String): AppResult<AlbumDetail>
     suspend fun artistDetail(artistId: String): AppResult<ArtistDetail>
     suspend fun lyricsForTrack(trackId: String): AppResult<String?>
+
+    /** Last saved home payload, for instant first paint while refreshing. */
+    suspend fun cachedHomeSections(): List<HomeSection> = emptyList()
+
+    /** Last ranked results for [query] if still usable, else null. */
+    suspend fun cachedSearchResults(query: String): List<Track>? = null
 }
 
 class InnerTubeMusicRepository(
@@ -50,17 +61,29 @@ class InnerTubeMusicRepository(
     private val historyStore: ListeningHistoryStore? = null,
     private val preferencesStore: PreferencesStore? = null,
     private val homeCacheStore: HomeCacheStore? = null,
+    private val trackCacheStore: TrackCacheStore? = null,
+    private val searchCacheStore: SearchCacheStore? = null,
+    private val detailCacheStore: DetailCacheStore? = null,
+    private val hiddenArtistsStore: com.tamamusic.data.local.HiddenArtistsStore? = null,
 ) : MusicRepository {
 
     override suspend fun homeSections(refreshEpoch: Int): AppResult<List<HomeSection>> = runCatchingApp {
         withContext(Dispatchers.IO) {
             val personalize = preferencesStore?.let { safeCall { it.personalizationEnabled() } } ?: true
+            val preferOriginals = preferencesStore?.let { safeCall { it.preferOriginals() } } ?: true
             val profile = activeProfile(personalize)
             try {
                 val exploration = if (personalize) preferencesStore?.let { safeCall { it.explorationLevel() } } ?: 0.3f else 0f
-                val fresh = fetchHomeSections(profile, refreshEpoch, personalize, exploration)
+                val fresh = fetchHomeSections(
+                    profile = profile,
+                    refreshEpoch = refreshEpoch,
+                    personalize = personalize,
+                    exploration = exploration,
+                    preferOriginals = preferOriginals,
+                )
                 if (fresh.isNotEmpty()) {
                     homeCacheStore?.let { store -> safeCall { store.save(fresh) } }
+                    trackCacheStore?.upsertAll(fresh.flatMap { it.tracks })
                 }
                 fresh
             } catch (cancelled: CancellationException) {
@@ -72,10 +95,32 @@ class InnerTubeMusicRepository(
         }
     }
 
+    override suspend fun cachedHomeSections(): List<HomeSection> =
+        withContext(Dispatchers.IO) {
+            homeCacheStore?.let { safeCall { it.load() } }.orEmpty()
+        }
+
     private suspend fun activeProfile(personalize: Boolean): TasteProfile {
         if (!personalize) return TasteProfile()
         val events = historyStore?.let { safeCall { it.events() } }.orEmpty()
-        return TasteEngine.profile(events)
+        val profile = TasteEngine.profile(events)
+        val hiddenKeys = hiddenArtistsStore?.let { safeCall { it.hiddenKeys() } }
+            ?: emptySet()
+        return if (hiddenKeys.isEmpty()) {
+            profile
+        } else {
+            profile.copy(dislikedArtistKeys = profile.dislikedArtistKeys + hiddenKeys)
+        }
+    }
+
+    /** Filters out tracks by hidden artists; used for search results so a
+     *  hidden artist disappears from discovery but never from the user's
+     *  own playlists/favorites. */
+    private suspend fun filterHiddenArtists(tracks: List<Track>): List<Track> {
+        val store = hiddenArtistsStore ?: return tracks
+        val keys = safeCall { store.hiddenKeys() } ?: return tracks
+        if (keys.isEmpty()) return tracks
+        return tracks.filterNot { track -> store.isHidden(track, keys) }
     }
 
     private suspend fun fetchHomeSections(
@@ -83,6 +128,7 @@ class InnerTubeMusicRepository(
         refreshEpoch: Int,
         personalize: Boolean,
         exploration: Float = 0.3f,
+        preferOriginals: Boolean = true,
     ): List<HomeSection> {
         val homePage = client.browseHome()
         val pool = LinkedHashMap<String, Track>()
@@ -194,13 +240,20 @@ class InnerTubeMusicRepository(
 
         val cleanedSections = sections
             .map { section ->
-                if (section.kind == HomeSectionKind.CHART) {
-                    // Official rankings stay intact; hiding individual rows
-                    // would silently renumber the chart.
-                    section
+                val visible = if (section.kind == HomeSectionKind.CHART) {
+                    // Official rankings stay in order; only duplicate uploads
+                    // of the same work are collapsed.
+                    section.tracks
                 } else {
-                    section.copy(tracks = section.tracks.filterNot { profile.isDisliked(it) })
+                    section.tracks.filterNot { profile.isDisliked(it) }
                 }
+                section.copy(
+                    tracks = if (preferOriginals) {
+                        OriginalityFilter.preferOriginals(visible)
+                    } else {
+                        visible
+                    },
+                )
             }
             .filter { it.tracks.isNotEmpty() }
             .toMutableList()
@@ -255,7 +308,51 @@ class InnerTubeMusicRepository(
 
     override suspend fun searchSongs(query: String): AppResult<List<Track>> = runCatchingApp {
         withContext(Dispatchers.IO) {
+            filterHiddenArtists(searchSongsWithCache(query))
+        }
+    }
+
+    override suspend fun cachedSearchResults(query: String): List<Track>? =
+        withContext(Dispatchers.IO) {
+            val preferOriginals =
+                preferencesStore?.let { safeCall { it.preferOriginals() } } ?: true
+            val entry = searchCacheStore?.get(SearchCachePolicy.key(query, preferOriginals))
+                ?: return@withContext null
+            if (!SearchCachePolicy.isUsable(entry.savedAtMs, System.currentTimeMillis(), SEARCH_MAX_AGE_MS)) {
+                return@withContext null
+            }
+            filterHiddenArtists(entry.tracks.map { trackCacheStore?.mergeInto(it) ?: it })
+        }
+
+    private suspend fun searchSongsWithCache(query: String): List<Track> {
+        val preferOriginals = preferencesStore?.let { safeCall { it.preferOriginals() } } ?: true
+        val key = SearchCachePolicy.key(query, preferOriginals)
+        val cached = searchCacheStore?.get(key)
+        if (cached != null &&
+            SearchCachePolicy.isFresh(cached.savedAtMs, System.currentTimeMillis(), SEARCH_FRESH_MS)
+        ) {
+            return cached.tracks.map { trackCacheStore?.mergeInto(it) ?: it }
+        }
+        val ranked = try {
+            searchSongsNetwork(query)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            if (cached != null &&
+                SearchCachePolicy.isUsable(cached.savedAtMs, System.currentTimeMillis(), SEARCH_MAX_AGE_MS)
+            ) {
+                return cached.tracks.map { trackCacheStore?.mergeInto(it) ?: it }
+            }
+            throw error
+        }
+        trackCacheStore?.upsertAll(ranked)
+        searchCacheStore?.put(key, ranked)
+        return ranked
+    }
+
+    private suspend fun searchSongsNetwork(query: String): List<Track> {
             val personalize = preferencesStore?.let { safeCall { it.personalizationEnabled() } } ?: true
+            val preferOriginals = preferencesStore?.let { safeCall { it.preferOriginals() } } ?: true
             val profile = activeProfile(personalize)
             val candidatesById = LinkedHashMap<String, SearchCandidate>()
 
@@ -337,12 +434,49 @@ class InnerTubeMusicRepository(
                 }
             }
 
-            SearchRanker.rank(query, candidatesById.values.toList(), profile)
-        }
+            return SearchRanker.rank(
+                query = query,
+                candidates = candidatesById.values.toList(),
+                profile = profile,
+                preferOriginals = preferOriginals,
+            )
     }
 
     override suspend fun albumDetail(albumId: String): AppResult<AlbumDetail> = runCatchingApp {
         withContext(Dispatchers.IO) {
+            albumDetailWithCache(albumId)
+        }
+    }
+
+    private suspend fun albumDetailWithCache(albumId: String): AlbumDetail {
+        val cached = detailCacheStore?.getAlbum(albumId)
+        if (cached != null &&
+            SearchCachePolicy.isFresh(cached.second, System.currentTimeMillis(), DETAIL_FRESH_MS)
+        ) {
+            return cached.first.copy(
+                tracks = cached.first.tracks.map { trackCacheStore?.mergeInto(it) ?: it },
+            )
+        }
+        val detail = try {
+            albumDetailNetwork(albumId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            if (cached != null &&
+                SearchCachePolicy.isUsable(cached.second, System.currentTimeMillis(), DETAIL_MAX_AGE_MS)
+            ) {
+                return cached.first.copy(
+                    tracks = cached.first.tracks.map { trackCacheStore?.mergeInto(it) ?: it },
+                )
+            }
+            throw error
+        }
+        detailCacheStore?.putAlbum(detail)
+        trackCacheStore?.upsertAll(detail.tracks)
+        return detail
+    }
+
+    private suspend fun albumDetailNetwork(albumId: String): AlbumDetail {
             val page = client.albumPage(albumId)
                 ?: throw StreamPlaybackException(ErrorText.UNAVAILABLE)
 
@@ -376,7 +510,7 @@ class InnerTubeMusicRepository(
                 .take(12)
                 .map { it.toAlbumPreview() }
 
-            AlbumDetail(
+            return AlbumDetail(
                 album = page.album.toAlbumPreview(),
                 artistId = page.album.artists.firstOrNull()?.id,
                 type = page.type,
@@ -384,11 +518,48 @@ class InnerTubeMusicRepository(
                 tracks = tracksById.values.take(120),
                 relatedAlbums = related,
             )
-        }
     }
 
     override suspend fun artistDetail(artistId: String): AppResult<ArtistDetail> = runCatchingApp {
         withContext(Dispatchers.IO) {
+            artistDetailWithCache(artistId)
+        }
+    }
+
+    private suspend fun artistDetailWithCache(artistId: String): ArtistDetail {
+        val cached = detailCacheStore?.getArtist(artistId)
+        if (cached != null &&
+            SearchCachePolicy.isFresh(cached.second, System.currentTimeMillis(), DETAIL_FRESH_MS)
+        ) {
+            return cached.first.enrichArtistTracks()
+        }
+        val detail = try {
+            artistDetailNetwork(artistId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            if (cached != null &&
+                SearchCachePolicy.isUsable(cached.second, System.currentTimeMillis(), DETAIL_MAX_AGE_MS)
+            ) {
+                return cached.first.enrichArtistTracks()
+            }
+            throw error
+        }
+        detailCacheStore?.putArtist(detail)
+        trackCacheStore?.upsertAll(detail.sections.flatMap { it.tracks })
+        return detail
+    }
+
+    private fun ArtistDetail.enrichArtistTracks(): ArtistDetail {
+        val store = trackCacheStore ?: return this
+        return copy(
+            sections = sections.map { section ->
+                section.copy(tracks = section.tracks.map { store.mergeInto(it) })
+            },
+        )
+    }
+
+    private suspend fun artistDetailNetwork(artistId: String): ArtistDetail {
             val page = client.artistPage(artistId)
                 ?: throw StreamPlaybackException(ErrorText.UNAVAILABLE)
 
@@ -413,13 +584,12 @@ class InnerTubeMusicRepository(
                 )
             }.filter { it.tracks.isNotEmpty() || it.albums.isNotEmpty() || it.artists.isNotEmpty() }
 
-            ArtistDetail(
+            return ArtistDetail(
                 artist = page.artist.toArtistPreview(),
                 description = page.description,
                 subscriberCountText = page.subscriberCountText,
                 sections = sections,
             )
-        }
     }
 
     override suspend fun lyricsForTrack(trackId: String): AppResult<String?> = runCatchingApp {
@@ -676,6 +846,10 @@ class InnerTubeMusicRepository(
 
 private const val MIN_HOME_TRACKS = 34
 private const val MIN_CHART_TRACKS = 20
+private const val SEARCH_FRESH_MS = 6L * 60L * 60L * 1_000L
+private const val SEARCH_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1_000L
+private const val DETAIL_FRESH_MS = 24L * 60L * 60L * 1_000L
+private const val DETAIL_MAX_AGE_MS = 30L * 24L * 60L * 60L * 1_000L
 private const val DEFAULT_CALL_TIMEOUT_MS = 12_000L
 private const val TAG = "TamaMusicHome"
 

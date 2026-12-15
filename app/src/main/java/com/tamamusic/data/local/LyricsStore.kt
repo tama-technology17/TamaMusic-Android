@@ -8,18 +8,32 @@ import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.domain.model.LyricsLine
 import com.tamamusic.domain.model.LyricsSyncLevel
 import com.tamamusic.domain.model.LyricsWord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private val Context.lyricsDataStore by preferencesDataStore(name = "tama_lyrics")
 
 enum class LyricsMode {
     AUTO,
     MANUAL,
+}
+
+/** How romanization (provider phonetic or generated) is shown in lyrics. */
+enum class LyricsRomanizationMode {
+    OFF,
+    BELOW_LINE,
+    PER_WORD,
 }
 
 /**
@@ -44,15 +58,29 @@ data class LyricsPreferences(
     val perTrackOffsetsMs: Map<String, Long> = emptyMap(),
     val backgroundBlur: LyricsBackgroundBlur = LyricsBackgroundBlur.MEDIUM,
     val autoScrollEnabled: Boolean = true,
+    val romanizationMode: LyricsRomanizationMode = LyricsRomanizationMode.BELOW_LINE,
     val clientId: String = "",
 )
 
 /**
- * Local lyrics cache plus user provider preferences in DataStore JSON.
- * Documents are keyed by track + provider so a manual provider choice can be
- * served instantly from cache without extra network calls.
+ * Local lyrics cache plus user provider preferences.
+ *
+ * Documents live one-per-file under `filesDir/lyrics_cache` with a small
+ * in-memory LRU in front, so lookups stay O(1) no matter how many songs have
+ * been cached (the previous single-JSON-blob design re-parsed every document
+ * on every lookup). The legacy DataStore blob is migrated to files once and
+ * then removed. "Not found" results are remembered briefly (negative cache)
+ * so reopening a lyric-less song does not re-run the provider waterfall.
  */
-class LyricsStore(context: Context) {
+class LyricsStore internal constructor(
+    context: Context,
+    private val cacheDir: File,
+) {
+
+    constructor(context: Context) : this(
+        context,
+        File(context.filesDir, LYRICS_DIR_NAME),
+    )
 
     private val dataStore = context.applicationContext.lyricsDataStore
 
@@ -69,23 +97,135 @@ class LyricsStore(context: Context) {
         return generated
     }
 
+    // -- Document cache -----------------------------------------------------
+
+    private val memoryLock = ReentrantLock()
+    private val memory = LinkedHashMap<String, LyricsDocument>(16, 0.75f, true)
+    private val migrateMutex = Mutex()
+    @Volatile private var migrated = false
+
+    suspend fun warmUp() {
+        ensureMigrated()
+    }
+
     suspend fun document(trackId: String, providerId: String): LyricsDocument? {
-        val raw = dataStore.data.first()[DOCUMENTS_KEY].orEmpty()
-        return decodeDocuments(raw).firstOrNull {
-            it.trackId == trackId && it.providerId == providerId
+        ensureMigrated()
+        val key = memoryKey(trackId, providerId)
+        memoryLock.withLock { memory[key] }?.let { cached ->
+            touchFileAsync(trackId, providerId)
+            return cached
         }
+        val document = withContext(Dispatchers.IO) {
+            val file = documentFile(trackId, providerId)
+            if (!file.exists()) {
+                null
+            } else {
+                runCatching {
+                    decodeDocument(JSONObject(file.readText()))
+                }.getOrNull()
+            }
+        } ?: return null
+        memoryLock.withLock {
+            memory.remove(key)
+            memory[key] = document
+            trimMemoryLocked()
+        }
+        return document
     }
 
     suspend fun saveDocument(document: LyricsDocument) {
-        dataStore.edit { preferences ->
-            val existing = decodeDocuments(preferences[DOCUMENTS_KEY].orEmpty())
-            val filtered = existing.filterNot {
-                it.trackId == document.trackId && it.providerId == document.providerId
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            runCatching {
+                cacheDir.mkdirs()
+                val file = documentFile(document.trackId, document.providerId)
+                val tmp = File(cacheDir, file.name + ".tmp")
+                tmp.writeText(encodeDocument(document).toString())
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
             }
-            val updated = (filtered + document).takeLast(MAX_CACHED_DOCUMENTS)
-            preferences[DOCUMENTS_KEY] = encodeDocuments(updated)
+            enforceFileCap()
+        }
+        memoryLock.withLock {
+            val key = memoryKey(document.trackId, document.providerId)
+            memory.remove(key)
+            memory[key] = document
+            trimMemoryLocked()
+        }
+        clearNegative(document.trackId)
+    }
+
+    /** Deletes every cached document and negative mark; preferences are kept. */
+    suspend fun clearLyricsCache() {
+        ensureMigrated()
+        memoryLock.withLock { memory.clear() }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                cacheDir.listFiles()?.forEach { it.delete() }
+            }
+        }
+        dataStore.edit { preferences -> preferences.remove(NEGATIVE_KEY) }
+    }
+
+    fun cachedDocumentCount(): Int =
+        cacheDir.listFiles { file -> file.name.endsWith(".json") }?.size ?: 0
+
+    fun cachedBytes(): Long =
+        cacheDir.listFiles { file -> file.name.endsWith(".json") }
+            ?.sumOf { it.length() } ?: 0L
+
+    // -- Negative cache -----------------------------------------------------
+
+    suspend fun negativeMark(trackId: String): Long? {
+        val raw = dataStore.data.first()[NEGATIVE_KEY].orEmpty()
+        if (raw.isBlank()) return null
+        return try {
+            val map = JSONObject(raw)
+            if (map.has(trackId)) map.optLong(trackId).takeIf { it > 0L } else null
+        } catch (_: Exception) {
+            null
         }
     }
+
+    suspend fun saveNegative(trackId: String) {
+        if (trackId.isBlank()) return
+        dataStore.edit { preferences ->
+            val raw = preferences[NEGATIVE_KEY].orEmpty()
+            val map = try {
+                if (raw.isBlank()) JSONObject() else JSONObject(raw)
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            map.put(trackId, System.currentTimeMillis())
+            // Keep the mark map itself bounded; eldest marks expire first anyway.
+            val keys = map.keys().asSequence().toList()
+            if (keys.size > MAX_NEGATIVE_MARKS) {
+                keys.sortedBy { map.optLong(it) }.take(keys.size - MAX_NEGATIVE_MARKS)
+                    .forEach { map.remove(it) }
+            }
+            preferences[NEGATIVE_KEY] = map.toString()
+        }
+    }
+
+    suspend fun clearNegative(trackId: String) {
+        val raw = dataStore.data.first()[NEGATIVE_KEY].orEmpty()
+        if (raw.isBlank()) return
+        dataStore.edit { preferences ->
+            val current = preferences[NEGATIVE_KEY].orEmpty()
+            if (current.isBlank()) return@edit
+            runCatching {
+                val map = JSONObject(current)
+                if (map.has(trackId)) {
+                    map.remove(trackId)
+                    preferences[NEGATIVE_KEY] = map.toString()
+                }
+            }
+        }
+    }
+
+    // -- Preferences --------------------------------------------------------
 
     suspend fun updatePreferences(transform: (LyricsPreferences) -> LyricsPreferences) {
         dataStore.edit { preferences ->
@@ -120,11 +260,8 @@ class LyricsStore(context: Context) {
 
     suspend fun setProviderEnabled(providerId: String, enabled: Boolean) {
         updatePreferences { preferences ->
-            val disabled = if (enabled) {
-                preferences.disabledProviders - providerId
-            } else {
-                preferences.disabledProviders + providerId
-            }
+            val disabled = if (enabled) preferences.disabledProviders - providerId
+            else preferences.disabledProviders + providerId
             preferences.copy(disabledProviders = disabled)
         }
     }
@@ -155,6 +292,90 @@ class LyricsStore(context: Context) {
         updatePreferences { it.copy(autoScrollEnabled = enabled) }
     }
 
+    suspend fun setRomanizationMode(mode: LyricsRomanizationMode) {
+        updatePreferences { it.copy(romanizationMode = mode) }
+    }
+
+    // -- Internals ----------------------------------------------------------
+
+    private fun memoryKey(trackId: String, providerId: String): String = "$trackId|$providerId"
+
+    private fun sanitize(value: String): String =
+        value.replace(Regex("[^A-Za-z0-9_-]"), "_")
+
+    private fun documentFile(trackId: String, providerId: String): File =
+        File(cacheDir, "${sanitize(trackId)}__${sanitize(providerId)}.json")
+
+    private fun touchFileAsync(trackId: String, providerId: String) {
+        // Cheap mtime bump so the file-cap LRU treats hot songs as recent.
+        // Runs on the caller's thread but is a single stat+utime; misses are fine.
+        runCatching {
+            val file = documentFile(trackId, providerId)
+            if (file.exists()) {
+                val now = System.currentTimeMillis()
+                if (now - file.lastModified() > TOUCH_INTERVAL_MS) {
+                    file.setLastModified(now)
+                }
+            }
+        }
+    }
+
+    private fun trimMemoryLocked() {
+        val delegate = LinkedHashMap<String, LyricsDocument>()
+        delegate.putAll(memory)
+        LruPolicy.trimToMax(delegate, MAX_MEMORY_DOCUMENTS)
+        if (delegate.size != memory.size) {
+            memory.clear()
+            memory.putAll(delegate)
+        }
+    }
+
+    private fun enforceFileCap() {
+        val files = cacheDir.listFiles { file -> file.name.endsWith(".json") }
+            ?.sortedBy { it.lastModified() }
+            ?: return
+        val excess = files.size - MAX_CACHED_DOCUMENTS
+        if (excess > 0) {
+            files.take(excess).forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private suspend fun ensureMigrated() {
+        if (migrated) return
+        migrateMutex.withLock {
+            if (migrated) return
+            try {
+                val raw = dataStore.data.first()[DOCUMENTS_KEY].orEmpty()
+                if (raw.isNotBlank()) {
+                    val legacy = decodeDocuments(raw)
+                    if (legacy.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                cacheDir.mkdirs()
+                                legacy.forEach { document ->
+                                    runCatching {
+                                        val file = documentFile(document.trackId, document.providerId)
+                                        val tmp = File(cacheDir, file.name + ".tmp")
+                                        tmp.writeText(encodeDocument(document).toString())
+                                        if (!tmp.renameTo(file)) {
+                                            tmp.copyTo(file, overwrite = true)
+                                            tmp.delete()
+                                        }
+                                    }
+                                }
+                            }
+                            enforceFileCap()
+                        }
+                    }
+                    dataStore.edit { preferences -> preferences.remove(DOCUMENTS_KEY) }
+                }
+            } catch (_: Exception) {
+                // Migration is best-effort; a failed run retries next launch.
+            }
+            migrated = true
+        }
+    }
+
     private fun encodePreferences(preferences: LyricsPreferences): String {
         val overrides = JSONObject()
         preferences.perTrackOverrides.forEach { (trackId, providerId) -> overrides.put(trackId, providerId) }
@@ -170,6 +391,7 @@ class LyricsStore(context: Context) {
             .put("offsets", offsets)
             .put("backgroundBlur", preferences.backgroundBlur.name)
             .put("autoScrollEnabled", preferences.autoScrollEnabled)
+            .put("romanizationMode", preferences.romanizationMode.name)
             .put("clientId", preferences.clientId)
             .toString()
     }
@@ -219,6 +441,9 @@ class LyricsStore(context: Context) {
                     LyricsBackgroundBlur.valueOf(item.optString("backgroundBlur", "MEDIUM"))
                 }.getOrDefault(LyricsBackgroundBlur.MEDIUM),
                 autoScrollEnabled = item.optBoolean("autoScrollEnabled", true),
+                romanizationMode = runCatching {
+                    LyricsRomanizationMode.valueOf(item.optString("romanizationMode", "BELOW_LINE"))
+                }.getOrDefault(LyricsRomanizationMode.BELOW_LINE),
                 clientId = item.optString("clientId"),
             )
         } catch (_: Exception) {
@@ -226,41 +451,103 @@ class LyricsStore(context: Context) {
         }
     }
 
-    private fun encodeDocuments(documents: List<LyricsDocument>): String {
-        val array = JSONArray()
-        documents.forEach { document ->
-            val linesArray = JSONArray()
-            document.lines.forEach { line ->
-                val wordsArray = JSONArray()
-                line.words.forEach { word ->
-                    wordsArray.put(
-                        JSONObject()
-                            .put("text", word.text)
-                            .put("startMs", word.startMs)
-                            .put("endMs", word.endMs),
-                    )
-                }
-                linesArray.put(
+    private fun encodeDocument(document: LyricsDocument): JSONObject {
+        val linesArray = JSONArray()
+        document.lines.forEach { line ->
+            val wordsArray = JSONArray()
+            line.words.forEach { word ->
+                wordsArray.put(
                     JSONObject()
-                        .put("text", line.text)
-                        .put("startMs", line.startMs ?: JSONObject.NULL)
-                        .put("endMs", line.endMs ?: JSONObject.NULL)
-                        .put("words", wordsArray),
+                        .put("text", word.text)
+                        .put("startMs", word.startMs)
+                        .put("endMs", word.endMs)
+                        .put("phonetic", word.phonetic ?: JSONObject.NULL)
+                        .put("phoneticSeparatorBefore", word.phoneticSeparatorBefore ?: JSONObject.NULL),
                 )
             }
-            array.put(
+            linesArray.put(
                 JSONObject()
-                    .put("trackId", document.trackId)
-                    .put("providerId", document.providerId)
-                    .put("providerName", document.providerName)
-                    .put("syncLevel", document.syncLevel.name)
-                    .put("attribution", document.attribution ?: JSONObject.NULL)
-                    .put("lines", linesArray),
+                    .put("text", line.text)
+                    .put("startMs", line.startMs ?: JSONObject.NULL)
+                    .put("endMs", line.endMs ?: JSONObject.NULL)
+                    .put("words", wordsArray)
+                    .put("phonetic", line.phonetic ?: JSONObject.NULL),
             )
         }
-        return array.toString()
+        return JSONObject()
+            .put("trackId", document.trackId)
+            .put("providerId", document.providerId)
+            .put("providerName", document.providerName)
+            .put("syncLevel", document.syncLevel.name)
+            .put("attribution", document.attribution ?: JSONObject.NULL)
+            .put("lines", linesArray)
     }
 
+    private fun decodeDocument(item: JSONObject): LyricsDocument? {
+        return try {
+            val level = runCatching {
+                LyricsSyncLevel.valueOf(item.optString("syncLevel", "PLAIN"))
+            }.getOrDefault(LyricsSyncLevel.PLAIN)
+            val linesArray = item.optJSONArray("lines") ?: JSONArray()
+            val lines = buildList {
+                for (lineIndex in 0 until linesArray.length()) {
+                    val lineItem = linesArray.optJSONObject(lineIndex) ?: continue
+                    val wordsArray = lineItem.optJSONArray("words") ?: JSONArray()
+                    val words = buildList {
+                        for (wordIndex in 0 until wordsArray.length()) {
+                            val wordItem = wordsArray.optJSONObject(wordIndex) ?: continue
+                            add(
+                                LyricsWord(
+                                    text = wordItem.optString("text"),
+                                    startMs = wordItem.optInt("startMs"),
+                                    endMs = wordItem.optInt("endMs"),
+                                    phonetic = if (wordItem.isNull("phonetic")) {
+                                        null
+                                    } else {
+                                        wordItem.optString("phonetic").takeIf { it.isNotBlank() }
+                                    },
+                                    phoneticSeparatorBefore = if (wordItem.isNull("phoneticSeparatorBefore")) {
+                                        null
+                                    } else {
+                                        wordItem.optString("phoneticSeparatorBefore").takeIf { it.isNotEmpty() }
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                    add(
+                        LyricsLine(
+                            text = lineItem.optString("text"),
+                            startMs = if (lineItem.isNull("startMs")) null else lineItem.optInt("startMs"),
+                            endMs = if (lineItem.isNull("endMs")) null else lineItem.optInt("endMs"),
+                            words = words,
+                            phonetic = if (lineItem.isNull("phonetic")) {
+                                null
+                            } else {
+                                lineItem.optString("phonetic").takeIf { it.isNotBlank() }
+                            },
+                        ),
+                    )
+                }
+            }
+            LyricsDocument(
+                trackId = item.optString("trackId"),
+                providerId = item.optString("providerId"),
+                providerName = item.optString("providerName"),
+                syncLevel = level,
+                lines = lines,
+                attribution = if (item.isNull("attribution")) {
+                    null
+                } else {
+                    item.optString("attribution").takeIf { it.isNotBlank() }
+                },
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Legacy blob decoder, used once for migration to per-file documents. */
     private fun decodeDocuments(raw: String): List<LyricsDocument> {
         if (raw.isBlank()) return emptyList()
         return try {
@@ -268,50 +555,7 @@ class LyricsStore(context: Context) {
             buildList {
                 for (index in 0 until array.length()) {
                     val item = array.optJSONObject(index) ?: continue
-                    val level = runCatching {
-                        LyricsSyncLevel.valueOf(item.optString("syncLevel", "PLAIN"))
-                    }.getOrDefault(LyricsSyncLevel.PLAIN)
-                    val linesArray = item.optJSONArray("lines") ?: JSONArray()
-                    val lines = buildList {
-                        for (lineIndex in 0 until linesArray.length()) {
-                            val lineItem = linesArray.optJSONObject(lineIndex) ?: continue
-                            val wordsArray = lineItem.optJSONArray("words") ?: JSONArray()
-                            val words = buildList {
-                                for (wordIndex in 0 until wordsArray.length()) {
-                                    val wordItem = wordsArray.optJSONObject(wordIndex) ?: continue
-                                    add(
-                                        LyricsWord(
-                                            text = wordItem.optString("text"),
-                                            startMs = wordItem.optInt("startMs"),
-                                            endMs = wordItem.optInt("endMs"),
-                                        ),
-                                    )
-                                }
-                            }
-                            add(
-                                LyricsLine(
-                                    text = lineItem.optString("text"),
-                                    startMs = if (lineItem.isNull("startMs")) null else lineItem.optInt("startMs"),
-                                    endMs = if (lineItem.isNull("endMs")) null else lineItem.optInt("endMs"),
-                                    words = words,
-                                ),
-                            )
-                        }
-                    }
-                    add(
-                        LyricsDocument(
-                            trackId = item.optString("trackId"),
-                            providerId = item.optString("providerId"),
-                            providerName = item.optString("providerName"),
-                            syncLevel = level,
-                            lines = lines,
-                            attribution = if (item.isNull("attribution")) {
-                                null
-                            } else {
-                                item.optString("attribution").takeIf { it.isNotBlank() }
-                            },
-                        ),
-                    )
+                    decodeDocument(item)?.let { add(it) }
                 }
             }
         } catch (_: Exception) {
@@ -319,9 +563,15 @@ class LyricsStore(context: Context) {
         }
     }
 
-    private companion object {
-        val DOCUMENTS_KEY = stringPreferencesKey("lyrics_documents_json_v1")
-        val PREFERENCES_KEY = stringPreferencesKey("lyrics_preferences_json_v1")
-        const val MAX_CACHED_DOCUMENTS = 120
+    companion object {
+        private const val LYRICS_DIR_NAME = "lyrics_cache"
+        private val DOCUMENTS_KEY = stringPreferencesKey("lyrics_documents_json_v1")
+        private val PREFERENCES_KEY = stringPreferencesKey("lyrics_preferences_json_v1")
+        private val NEGATIVE_KEY = stringPreferencesKey("lyrics_negative_json_v1")
+        const val MAX_CACHED_DOCUMENTS = 200
+        const val MAX_MEMORY_DOCUMENTS = 60
+        const val MAX_NEGATIVE_MARKS = 500
+        const val NEGATIVE_TTL_MS = 7L * 24L * 60L * 60L * 1_000L
+        private const val TOUCH_INTERVAL_MS = 60_000L
     }
 }

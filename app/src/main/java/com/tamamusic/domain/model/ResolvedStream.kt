@@ -6,7 +6,7 @@ import com.metrolist.innertubex.sabr.SabrBootstrap
  * Result of resolving a track through InnerTubeX.
  *
  * Either a plain progressive URL (with the headers YouTube expects) or a SABR
- * bootstrap that is streamed through [com.tamamusic.player.SabrAudioDataSource].
+ * bootstrap that is streamed through [com.tamamusic.player.SabrStreamDataSource].
  */
 sealed interface ResolvedStream {
     val contentLengthBytes: Long?

@@ -1,12 +1,13 @@
 package com.tamamusic.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,32 +21,33 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import com.tamamusic.R
-import com.tamamusic.ui.theme.Gold
-import com.tamamusic.ui.theme.GoldDeep
-import com.tamamusic.ui.theme.Ink
+import com.tamamusic.ui.theme.GoldBright
+import com.tamamusic.ui.theme.GoldEmber
 
 @Composable
 fun BrandMark(
     modifier: Modifier = Modifier,
     size: Int = 30,
 ) {
+    val shape = RoundedCornerShape((size * 0.3f).dp)
     Box(
         modifier = modifier
             .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.3f).dp))
+            .clip(shape)
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Gold, GoldDeep),
+                    colors = listOf(GoldEmber, GoldBright),
                 ),
             )
-            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape((size * 0.3f).dp)),
+            .border(1.dp, Color.White.copy(alpha = 0.22f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_music_note),
+        Image(
+            painter = painterResource(R.drawable.ic_brand_mark),
             contentDescription = null,
-            tint = Ink,
-            modifier = Modifier.size((size * 0.6f).dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding((size * 0.1f).dp),
         )
     }
 }

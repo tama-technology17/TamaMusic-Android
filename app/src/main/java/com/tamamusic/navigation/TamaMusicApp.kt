@@ -2,10 +2,14 @@ package com.tamamusic.navigation
 
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -43,6 +47,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.tamamusic.data.local.LibraryData
 import com.tamamusic.di.AppContainer
+import com.tamamusic.domain.model.ChartRegion
+import com.tamamusic.domain.model.HomeSection
+import com.tamamusic.domain.model.HomeSectionLookup
 import com.tamamusic.domain.model.SIGNAL_DISLIKE_ARTIST
 import com.tamamusic.domain.model.SIGNAL_DISLIKE_TRACK
 import com.tamamusic.domain.model.SIGNAL_FAVORITE
@@ -56,17 +63,22 @@ import com.tamamusic.ui.components.MiniPlayer
 import com.tamamusic.ui.components.TamaBottomBar
 import com.tamamusic.ui.components.TrackActions
 import com.tamamusic.ui.home.HomeScreen
+import com.tamamusic.ui.home.SectionTrackListScreen
 import com.tamamusic.ui.library.CollectionKind
 import com.tamamusic.ui.library.CollectionScreen
 import com.tamamusic.ui.library.LibraryScreen
 import com.tamamusic.ui.library.PlaylistPickerSheet
+import com.tamamusic.ui.player.AboutTrackSheet
 import com.tamamusic.ui.player.LyricsFullScreen
+import com.tamamusic.ui.player.LyricsSettingsSheet
 import com.tamamusic.ui.player.rememberSmoothedPlaybackPosition
 import com.tamamusic.ui.player.PlayerScreen
 import com.tamamusic.ui.player.QueueSheet
 import com.tamamusic.ui.search.SearchScreen
 import com.tamamusic.ui.settings.SettingsScreen
+import com.tamamusic.ui.stats.ListeningStatsScreen
 import com.tamamusic.ui.theme.Ink
+import com.tamamusic.ui.theme.TamaMotion
 import kotlinx.coroutines.launch
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -77,6 +89,8 @@ fun TamaMusicApp(container: AppContainer) {
     val currentRoute = backStackEntry?.destination?.route ?: "home"
     val playerManager = container.playerManager
     val playerState by playerManager.state.collectAsStateWithLifecycle()
+    // Kept so the mini player can animate out after the queue is cleared.
+    var lastMiniState by remember { mutableStateOf(playerState) }
     val libraryState by container.libraryStore.libraryFlow.collectAsStateWithLifecycle(
         initialValue = LibraryData(),
     )
@@ -87,9 +101,14 @@ fun TamaMusicApp(container: AppContainer) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var playerOpen by rememberSaveable { mutableStateOf(false) }
+    var playerAboutTrack by remember { mutableStateOf<Track?>(null) }
+    var playerLyricsSettingsOpen by remember { mutableStateOf(false) }
     var playlistTrack by remember { mutableStateOf<Track?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
     var lyricsOpen by remember { mutableStateOf(false) }
+    // Kept in memory so "Lihat semua" opens the exact section the user tapped
+    // without starting playback. Falls back to the home cache after recreation.
+    var chartSection by remember { mutableStateOf<HomeSection?>(null) }
 
     LaunchedEffect(Unit) {
         playerManager.connect()
@@ -100,6 +119,8 @@ fun TamaMusicApp(container: AppContainer) {
             playerOpen = false
             queueOpen = false
             lyricsOpen = false
+        } else {
+            lastMiniState = playerState
         }
     }
 
@@ -132,7 +153,12 @@ fun TamaMusicApp(container: AppContainer) {
         onPlayNext = { track -> playerManager.playNext(track) },
         onAddToQueue = { track -> playerManager.addToQueue(track) },
         onDislikeTrack = { track -> playerManager.recordFeedback(track, SIGNAL_DISLIKE_TRACK) },
-        onDislikeArtist = { track -> playerManager.recordFeedback(track, SIGNAL_DISLIKE_ARTIST) },
+        onDislikeArtist = { track ->
+            scope.launch {
+                runCatching { container.hiddenArtistsStore.hide(track) }
+                playerManager.recordFeedback(track, SIGNAL_DISLIKE_ARTIST)
+            }
+        },
         onShare = { track ->
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -166,8 +192,12 @@ fun TamaMusicApp(container: AppContainer) {
     }
 
     val bottomRoute = when (currentRoute) {
-        "library", "favorites", "recent", "mostPlayed", "settings" -> "library"
-        else -> if (currentRoute.startsWith("playlist/")) "library" else currentRoute
+        "library", "favorites", "recent", "mostPlayed", "stats", "settings" -> "library"
+        else -> when {
+            currentRoute.startsWith("playlist/") -> "library"
+            currentRoute.startsWith("chart/") -> "home"
+            else -> currentRoute
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
@@ -186,14 +216,39 @@ fun TamaMusicApp(container: AppContainer) {
                         .navigationBarsPadding()
                         .padding(top = 8.dp),
                 ) {
-                    if (playerState.currentTrack != null) {
-                        MiniPlayer(
-                            state = playerState,
-                            onOpen = { playerOpen = true },
-                            onTogglePlayPause = playerManager::togglePlayPause,
-                            onNext = playerManager::next,
-                        )
-                        Spacer(Modifier.height(8.dp))
+                    AnimatedVisibility(
+                        visible = playerState.currentTrack != null,
+                        // Height + fade: the panel rises out of the dock and
+                        // the dock never jumps when the queue is cleared.
+                        enter = expandVertically(
+                            animationSpec = tween(
+                                TamaMotion.emphasized,
+                                easing = TamaMotion.enter,
+                            ),
+                            expandFrom = Alignment.Bottom,
+                        ) + fadeIn(tween(TamaMotion.standard)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(
+                                TamaMotion.standard,
+                                easing = TamaMotion.exit,
+                            ),
+                            shrinkTowards = Alignment.Bottom,
+                        ) + fadeOut(tween(TamaMotion.quick)),
+                    ) {
+                        Column {
+                            MiniPlayer(
+                                state = if (playerState.currentTrack != null) {
+                                    playerState
+                                } else {
+                                    lastMiniState
+                                },
+                                onOpen = { playerOpen = true },
+                                onTogglePlayPause = playerManager::togglePlayPause,
+                                onNext = playerManager::next,
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                     TamaBottomBar(
                         currentRoute = bottomRoute,
@@ -212,6 +267,19 @@ fun TamaMusicApp(container: AppContainer) {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(contentPadding),
+                    enterTransition = {
+                        fadeIn(tween(260)) +
+                            slideInHorizontally(tween(320)) { full -> full / 14 }
+                    },
+                    exitTransition = { fadeOut(tween(160)) },
+                    popEnterTransition = {
+                        fadeIn(tween(240)) +
+                            slideInHorizontally(tween(300)) { full -> -full / 14 }
+                    },
+                    popExitTransition = {
+                        fadeOut(tween(160)) +
+                            slideOutHorizontally(tween(240)) { full -> full / 16 }
+                    },
                 ) {
                     composable("home") {
                         HomeScreen(
@@ -219,6 +287,10 @@ fun TamaMusicApp(container: AppContainer) {
                             onPlay = onPlay,
                             onAlbumClick = { albumId -> navController.navigate("album/$albumId") },
                             onArtistClick = { artistId -> navController.navigate("artist/$artistId") },
+                            onSeeAllSection = { section ->
+                                chartSection = section
+                                navController.navigate("chart/${section.chartRegion?.name ?: "GLOBAL"}")
+                            },
                             onSearchClick = { navigateToTab("search") },
                             currentTrackId = playerState.currentTrack?.id,
                             isPlaying = playerState.isPlaying,
@@ -237,6 +309,7 @@ fun TamaMusicApp(container: AppContainer) {
                             onFavoritesClick = { navController.navigate("favorites") },
                             onRecentClick = { navController.navigate("recent") },
                             onMostPlayedClick = { navController.navigate("mostPlayed") },
+                            onStatsClick = { navController.navigate("stats") },
                             onPlaylistClick = { playlistId -> navController.navigate("playlist/$playlistId") },
                             onSettingsClick = { navController.navigate("settings") },
                         )
@@ -271,6 +344,17 @@ fun TamaMusicApp(container: AppContainer) {
                             isPlaying = playerState.isPlaying,
                         )
                     }
+                    composable("stats") {
+                        ListeningStatsScreen(
+                            container = container,
+                            onBack = { navController.popBackStack() },
+                            onPlay = onPlay,
+                            onArtistClick = { artistId -> navController.navigate("artist/$artistId") },
+                            onAlbumClick = { albumId -> navController.navigate("album/$albumId") },
+                            currentTrackId = playerState.currentTrack?.id,
+                            isPlaying = playerState.isPlaying,
+                        )
+                    }
                     composable(
                         route = "playlist/{playlistId}",
                         arguments = listOf(
@@ -282,6 +366,44 @@ fun TamaMusicApp(container: AppContainer) {
                             kind = CollectionKind.Playlist(
                                 entry.arguments?.getString("playlistId").orEmpty(),
                             ),
+                            onBack = { navController.popBackStack() },
+                            onPlay = onPlay,
+                            currentTrackId = playerState.currentTrack?.id,
+                            isPlaying = playerState.isPlaying,
+                        )
+                    }
+                    composable(
+                        route = "chart/{region}",
+                        arguments = listOf(
+                            navArgument("region") { type = NavType.StringType },
+                        ),
+                    ) { entry ->
+                        val regionArg = entry.arguments?.getString("region")
+                        val region = regionArg?.let {
+                            runCatching { ChartRegion.valueOf(it) }.getOrNull()
+                        }
+                        val liveSection = chartSection?.takeIf { section ->
+                            region == null || section.chartRegion == region
+                        }
+                        var cachedSection by remember(regionArg) {
+                            mutableStateOf<HomeSection?>(null)
+                        }
+                        var loadingSection by remember(regionArg) {
+                            mutableStateOf(liveSection == null)
+                        }
+                        LaunchedEffect(regionArg, liveSection) {
+                            if (liveSection == null) {
+                                loadingSection = true
+                                cachedSection = HomeSectionLookup.findChart(
+                                    container.homeCacheStore.load(),
+                                    region,
+                                )
+                                loadingSection = false
+                            }
+                        }
+                        SectionTrackListScreen(
+                            section = liveSection ?: cachedSection,
+                            isLoading = loadingSection,
                             onBack = { navController.popBackStack() },
                             onPlay = onPlay,
                             currentTrackId = playerState.currentTrack?.id,
@@ -360,8 +482,61 @@ fun TamaMusicApp(container: AppContainer) {
                 onShuffleClick = { playerManager.setShuffleEnabled(!playerState.shuffleEnabled) },
                 onRepeatClick = playerManager::cycleRepeatMode,
                 onSleepTimerSelected = { minutes -> playerManager.setSleepTimer(minutes) },
+                onAddToPlaylist = {
+                    currentTrack?.let { playlistTrack = it }
+                },
+                onAboutClick = {
+                    playerAboutTrack = currentTrack
+                },
+                onLyricsSettingsClick = {
+                    playerLyricsSettingsOpen = true
+                },
+                onShareClick = currentTrack?.let { track ->
+                    {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${track.id}")
+                        }
+                        context.startActivity(Intent.createChooser(intent, null))
+                    }
+                },
+                onPlayNextClick = currentTrack?.let { track ->
+                    { playerManager.playNext(track) }
+                },
+                onAddToQueueClick = currentTrack?.let { track ->
+                    { playerManager.addToQueue(track) }
+                },
+                onToggleVideoMode = {
+                    playerManager.setVideoMode(!playerState.videoModeEnabled)
+                },
+                onVideoSurfaceChanged = { view ->
+                    playerManager.attachVideoTexture(view)
+                },
                 positionState = playbackPositionState,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        playerAboutTrack?.let { aboutTrack ->
+            AboutTrackSheet(
+                container = container,
+                track = aboutTrack,
+                onDismiss = { playerAboutTrack = null },
+                onArtistClick = { artistId ->
+                    playerAboutTrack = null
+                    navController.navigate("artist/$artistId")
+                },
+                onAlbumClick = { albumId ->
+                    playerAboutTrack = null
+                    navController.navigate("album/$albumId")
+                },
+            )
+        }
+
+        if (playerLyricsSettingsOpen) {
+            LyricsSettingsSheet(
+                container = container,
+                onDismiss = { playerLyricsSettingsOpen = false },
             )
         }
 

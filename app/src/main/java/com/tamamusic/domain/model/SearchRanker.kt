@@ -17,8 +17,11 @@ object SearchRanker {
         query: String,
         candidates: List<SearchCandidate>,
         profile: TasteProfile,
+        preferOriginals: Boolean = true,
     ): List<Track> {
         if (candidates.isEmpty()) return emptyList()
+        val penaltyOriginals = preferOriginals &&
+            !TrackVersionDetector.queryRequestsVariant(query)
 
         val tokens = query.lowercase()
             .split(Regex("[^\\p{L}\\p{N}]+"))
@@ -61,15 +64,33 @@ object SearchRanker {
                 val albumAffinity = normalized(profile.albumScoreFor(track), maxAlbum)
                 val trackAffinity = normalized(profile.trackScoreFor(track), maxTrack)
                 val multiSourceBonus = ((candidate.sourceCount - 1).coerceIn(0, 3) * 0.25)
+                val variantPenalty = if (penaltyOriginals) {
+                    TrackVersionDetector.detect(track).version.rank * 0.9
+                } else {
+                    0.0
+                }
                 val score = relevancePrior +
                     lexical +
                     artistAffinity * 1.8 +
                     albumAffinity * 0.7 +
                     trackAffinity * 0.8 +
-                    multiSourceBonus
+                    multiSourceBonus -
+                    variantPenalty
                 candidate to score
             }
             .sortedByDescending { it.second }
+            .let { ranked ->
+                if (penaltyOriginals) {
+                    // Collapse identical uploads of the same recording while
+                    // keeping one live, remix, or slowed entry for the chips.
+                    ranked.distinctBy { (candidate, _) ->
+                        val version = TrackVersionDetector.detect(candidate.track).version
+                        "${TrackVersionDetector.workKey(candidate.track)}#${version.rank}"
+                    }
+                } else {
+                    ranked
+                }
+            }
             .map { it.first.track }
     }
 }

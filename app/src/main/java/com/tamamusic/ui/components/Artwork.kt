@@ -27,6 +27,9 @@ import com.tamamusic.ui.theme.Hairline
 import com.tamamusic.ui.theme.InkRaised
 import com.tamamusic.ui.theme.Muted
 
+/** Decode bucket used when a call site does not request a specific size. */
+private const val DEFAULT_ARTWORK_PX = 384
+
 @Composable
 fun TrackArtwork(
     url: String?,
@@ -37,14 +40,17 @@ fun TrackArtwork(
 ) {
     val context = LocalContext.current
     val model = remember(url, requestSizePx, context) {
-        if (requestSizePx != null && url != null) {
+        if (url == null) {
+            null
+        } else {
+            // Always decode at a bucketed size: a 48dp row must never decode
+            // the full-resolution original.
+            val targetPx = ArtworkUrl.bucketFor(requestSizePx ?: DEFAULT_ARTWORK_PX)
             ImageRequest.Builder(context)
-                .data(ArtworkUrl.upgraded(url, requestSizePx))
-                .size(requestSizePx)
+                .data(ArtworkUrl.upgraded(url, targetPx))
+                .size(targetPx)
                 .crossfade(true)
                 .build()
-        } else {
-            url
         }
     }
     val shape = RoundedCornerShape(cornerRadius)

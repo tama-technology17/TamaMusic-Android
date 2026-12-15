@@ -36,6 +36,7 @@ import com.tamamusic.player.PlayerUiState
 import com.tamamusic.ui.components.TrackArtwork
 import com.tamamusic.ui.theme.Cream
 import com.tamamusic.ui.theme.Gold
+import com.tamamusic.ui.theme.InkElevated
 import com.tamamusic.ui.theme.Muted
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,18 +51,26 @@ fun QueueSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
+        containerColor = InkElevated,
+        contentColor = Cream,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
+                        text = stringResource(R.string.player_queue_eyebrow).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Gold,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
                         text = stringResource(R.string.player_queue_title),
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.headlineMedium,
                         color = Cream,
                     )
                     Spacer(Modifier.height(3.dp))
@@ -79,8 +88,8 @@ fun QueueSheet(
                     Icon(
                         painter = painterResource(R.drawable.ic_close),
                         contentDescription = stringResource(R.string.player_queue_clear),
-                        tint = Cream,
-                        modifier = Modifier.size(22.dp),
+                        tint = Muted,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -102,6 +111,12 @@ fun QueueSheet(
                             .padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text(
+                            text = (index + 1).toString().padStart(2, '0'),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isCurrent) Gold else Muted.copy(alpha = 0.65f),
+                            modifier = Modifier.width(26.dp),
+                        )
                         TrackArtwork(
                             url = track.artworkUrl,
                             modifier = Modifier.size(48.dp),

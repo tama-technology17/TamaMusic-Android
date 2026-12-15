@@ -1,9 +1,14 @@
 package com.tamamusic.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +38,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -43,12 +49,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tamamusic.R
 import com.tamamusic.domain.model.Track
+import com.tamamusic.domain.model.versionLabel
 import com.tamamusic.ui.theme.Cream
 import com.tamamusic.ui.theme.Gold
 import com.tamamusic.ui.theme.Hairline
 import com.tamamusic.ui.theme.Ink
-import com.tamamusic.ui.theme.InkElevated
+import com.tamamusic.ui.theme.InkRaised
 import com.tamamusic.ui.theme.Muted
+import com.tamamusic.ui.theme.TamaRadius
 import com.tamamusic.util.formatDuration
 
 data class TrackActions(
@@ -83,20 +91,16 @@ fun SectionHeader(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (onClick != null) {
-                    Modifier.clickable(onClick = onClick)
-                } else {
-                    Modifier
-                },
+                if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
             )
-            .padding(horizontal = 20.dp, vertical = 2.dp),
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (artworkUrl != null) {
             TrackArtwork(
                 url = artworkUrl,
-                modifier = Modifier.size(44.dp),
-                cornerRadius = 22.dp,
+                modifier = Modifier.size(46.dp),
+                cornerRadius = 23.dp,
                 placeholderIconSize = 18.dp,
             )
             Spacer(Modifier.width(12.dp))
@@ -104,21 +108,17 @@ fun SectionHeader(
         Column(modifier = Modifier.weight(1f)) {
             if (eyebrow != null) {
                 Text(
-                    text = eyebrow,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    text = eyebrow.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Gold.copy(alpha = 0.9f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
             }
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 22.sp,
-                    lineHeight = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                ),
+                style = MaterialTheme.typography.headlineSmall,
                 color = Cream,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -133,6 +133,15 @@ fun SectionHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (onClick != null) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_forward),
+                contentDescription = null,
+                tint = Muted,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }
@@ -151,13 +160,15 @@ fun TrackCard(
 ) {
     val effectiveActions = actions ?: LocalTrackActions.current
     val effectiveFavorite = isFavorite ?: (track.id in LocalFavoriteIds.current)
-    val artworkShape = RoundedCornerShape(16.dp)
+    val artworkShape = RoundedCornerShape(TamaRadius.md)
+    val interaction = remember { MutableInteractionSource() }
 
     Column(
         modifier = modifier
             .width(width)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .pressScale(interaction)
+            .clip(RoundedCornerShape(TamaRadius.lg))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(bottom = 4.dp),
     ) {
         Box {
@@ -166,8 +177,19 @@ fun TrackCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f),
-                cornerRadius = 16.dp,
+                cornerRadius = TamaRadius.md,
                 placeholderIconSize = 36.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(artworkShape)
+                    .background(
+                        Brush.verticalGradient(
+                            0.55f to Color.Transparent,
+                            1f to Ink.copy(alpha = 0.42f),
+                        ),
+                    ),
             )
             if (isCurrent) {
                 Box(
@@ -182,62 +204,78 @@ fun TrackCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .size(36.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
-                        .background(Ink.copy(alpha = 0.55f))
+                        .background(Ink.copy(alpha = 0.52f))
                         .clickable { favoriteAction(track) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_favorite),
                         contentDescription = stringResource(
-                            if (effectiveFavorite) R.string.track_menu_remove_favorite else R.string.track_menu_add_favorite,
+                            if (effectiveFavorite) R.string.track_menu_remove_favorite
+                            else R.string.track_menu_add_favorite,
                         ),
                         tint = if (effectiveFavorite) Gold else Cream,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
-            if (isCurrent && onTogglePlayPause != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Gold)
-                        .clickable(onClick = onTogglePlayPause),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                        contentDescription = stringResource(
-                            if (isPlaying) R.string.player_pause else R.string.player_play,
-                        ),
-                        tint = Ink,
-                        modifier = Modifier.size(18.dp),
+            val playAction = onTogglePlayPause ?: onClick
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(9.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (isCurrent) Gold else Ink.copy(alpha = 0.62f))
+                    .border(
+                        1.dp,
+                        if (isCurrent) Gold else Color.White.copy(alpha = 0.16f),
+                        CircleShape,
                     )
-                }
+                    .clickable(onClick = playAction),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(
+                        if (isCurrent && isPlaying) R.drawable.ic_pause else R.drawable.ic_play,
+                    ),
+                    contentDescription = stringResource(
+                        if (isCurrent && isPlaying) R.string.player_pause else R.string.player_play,
+                    ),
+                    tint = if (isCurrent) Ink else Cream,
+                    modifier = Modifier.size(17.dp),
+                )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(9.dp))
         Text(
             text = track.title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
             color = if (isCurrent) Gold else Cream,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
+            modifier = Modifier.padding(horizontal = 3.dp),
         )
         Spacer(Modifier.height(3.dp))
-        Text(
-            text = track.artist,
-            style = MaterialTheme.typography.bodySmall,
-            color = Muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 3.dp),
+        ) {
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            track.versionLabel()?.let { label ->
+                Spacer(Modifier.width(5.dp))
+                VersionBadge(label = label)
+            }
+        }
     }
 }
 
@@ -246,101 +284,154 @@ fun TrackRow(
     track: Track,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    artworkSize: Dp = 52.dp,
-    artworkCorner: Dp = 12.dp,
+    artworkSize: Dp = 54.dp,
+    artworkCorner: Dp = TamaRadius.sm,
     isCurrent: Boolean = false,
     isPlaying: Boolean = false,
     actions: TrackActions? = null,
     isFavorite: Boolean? = null,
+    index: Int? = null,
+    showVersionBadge: Boolean = false,
+    /** Playlist rows hide the inline heart (favorite lives on swipe/menu). */
+    showFavoriteButton: Boolean = true,
+    /** Drag-reorder handle modifier supplied by a reorderable item scope. */
+    dragHandleModifier: Modifier? = null,
 ) {
     val effectiveActions = actions ?: LocalTrackActions.current
     val effectiveFavorite = isFavorite ?: (track.id in LocalFavoriteIds.current)
     var menuExpanded by remember(track.id) { mutableStateOf(false) }
-    val subtitle = listOfNotNull(
-        track.artist,
-        track.album,
-    ).joinToString(" · ")
-    val rowShape = RoundedCornerShape(14.dp)
+    val subtitle = listOfNotNull(track.artist, track.album).joinToString(" · ")
+    val background by animateColorAsState(
+        targetValue = if (isCurrent) Gold.copy(alpha = 0.07f) else Color.Transparent,
+        animationSpec = androidx.compose.animation.core.tween(220),
+        label = "row-background",
+    )
+    val rowShape = RoundedCornerShape(TamaRadius.md)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(rowShape)
-            .background(if (isCurrent) Gold.copy(alpha = 0.07f) else Color.Transparent)
+            .background(background)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TrackArtwork(
-            url = track.artworkUrl,
-            modifier = Modifier.size(artworkSize),
-            cornerRadius = artworkCorner,
-            placeholderIconSize = 20.dp,
-        )
+        if (index != null) {
+            Text(
+                text = index.toString().padStart(2, '0'),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isCurrent) Gold else Muted.copy(alpha = 0.7f),
+                modifier = Modifier.width(28.dp),
+            )
+        }
+        Box {
+            TrackArtwork(
+                url = track.artworkUrl,
+                modifier = Modifier.size(artworkSize),
+                cornerRadius = artworkCorner,
+                placeholderIconSize = 20.dp,
+            )
+            if (isCurrent) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(artworkCorner))
+                        .background(Ink.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlayingBars()
+                }
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                ),
-                color = if (isCurrent) Gold else Cream,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (track.explicit) {
-                    ExplicitBadge()
-                    Spacer(Modifier.width(5.dp))
-                }
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
+                    text = track.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                    ),
+                    color = if (isCurrent) Gold else Cream,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (track.explicit) {
+                    Spacer(Modifier.width(5.dp))
+                    ExplicitBadge()
+                }
+                if (showVersionBadge) {
+                    track.versionLabel()?.let { label ->
+                        Spacer(Modifier.width(5.dp))
+                        VersionBadge(label = label)
+                    }
+                }
             }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         if (isCurrent) {
             PlayingBars()
+            Spacer(Modifier.width(8.dp))
         } else {
             val duration = formatDuration(track.durationSeconds)
             if (duration.isNotEmpty()) {
                 Text(
                     text = duration,
                     style = MaterialTheme.typography.labelMedium,
-                    color = Muted.copy(alpha = 0.85f),
+                    color = Muted.copy(alpha = 0.8f),
                 )
+                Spacer(Modifier.width(4.dp))
             }
         }
-        val favoriteAction = effectiveActions?.onToggleFavorite
+        val favoriteAction = if (showFavoriteButton) effectiveActions?.onToggleFavorite else null
         if (favoriteAction != null) {
-            IconButton(onClick = { favoriteAction(track) }, modifier = Modifier.size(40.dp)) {
+            IconButton(onClick = { favoriteAction(track) }, modifier = Modifier.size(38.dp)) {
                 Icon(
                     painter = painterResource(R.drawable.ic_favorite),
                     contentDescription = stringResource(
-                        if (effectiveFavorite) R.string.track_menu_remove_favorite else R.string.track_menu_add_favorite,
+                        if (effectiveFavorite) R.string.track_menu_remove_favorite
+                        else R.string.track_menu_add_favorite,
                     ),
                     tint = if (effectiveFavorite) Gold else Muted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        // Playlist reorder handle (shown only where a drag scope supplies it).
+        // Removal lives on swipe-left + the overflow menu, not an inline icon.
+        dragHandleModifier?.let { handleModifier ->
+            Box(
+                modifier = Modifier.size(38.dp).then(handleModifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_drag_handle),
+                    contentDescription = stringResource(R.string.playlist_drag_handle),
+                    tint = Muted.copy(alpha = 0.8f),
                     modifier = Modifier.size(20.dp),
                 )
             }
         }
         if (effectiveActions?.hasAny == true) {
             Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(38.dp)) {
                     Icon(
                         painter = painterResource(R.drawable.ic_more_vert),
                         contentDescription = stringResource(R.string.track_menu_more),
                         tint = Muted,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
                 TrackOverflowMenu(
@@ -352,6 +443,29 @@ fun TrackRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun VersionBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = Gold.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, Gold.copy(alpha = 0.28f)),
+    ) {
+        Text(
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 8.5.sp,
+                letterSpacing = 0.8.sp,
+            ),
+            color = Gold,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
     }
 }
 
@@ -381,7 +495,8 @@ private fun TrackOverflowMenu(
                 text = {
                     Text(
                         stringResource(
-                            if (isFavorite) R.string.track_menu_remove_favorite else R.string.track_menu_add_favorite,
+                            if (isFavorite) R.string.track_menu_remove_favorite
+                            else R.string.track_menu_add_favorite,
                         ),
                     )
                 },
@@ -428,13 +543,21 @@ private fun PlayingBars(modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        listOf(10, 16, 12).forEach { height ->
+        listOf(8, 15, 11).forEachIndexed { index, height ->
+            val animated by animateFloatAsState(
+                targetValue = if (index == 1) 1f else 0.72f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow,
+                ),
+                label = "bar-$index",
+            )
             Box(
                 modifier = Modifier
                     .width(3.dp)
-                    .height(height.dp)
+                    .height((height * animated).dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Gold),
+                    .background(if (index == 1) Gold else Gold.copy(alpha = 0.7f)),
             )
         }
     }
@@ -446,7 +569,7 @@ private fun ExplicitBadge() {
         modifier = Modifier
             .size(15.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(Color.White.copy(alpha = 0.18f)),
+            .background(Color.White.copy(alpha = 0.16f)),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -465,17 +588,17 @@ fun SearchEntry(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = InkElevated,
-        border = BorderStroke(1.dp, Hairline),
+    GlassPanel(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickableWithoutRipple(onClick),
+        shape = CircleShape,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            horizontal = 16.dp,
+            vertical = 14.dp,
+        ),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 painter = painterResource(R.drawable.ic_search),
                 contentDescription = null,

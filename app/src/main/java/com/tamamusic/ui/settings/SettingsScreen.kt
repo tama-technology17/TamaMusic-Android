@@ -1,6 +1,11 @@
 package com.tamamusic.ui.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,22 +37,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.imageLoader
 import com.tamamusic.R
+import com.tamamusic.data.local.AudioCacheSize
+import com.tamamusic.data.local.HiddenArtist
+import com.tamamusic.data.local.LibraryData
 import com.tamamusic.data.local.LyricsBackgroundBlur
 import com.tamamusic.di.AppContainer
 import com.tamamusic.ui.components.ConfirmDialog
 import com.tamamusic.ui.components.RetryButton
+import com.tamamusic.ui.components.pressScale
 import com.tamamusic.ui.theme.Cream
 import com.tamamusic.ui.theme.Gold
 import com.tamamusic.ui.theme.Hairline
 import com.tamamusic.ui.theme.Ink
-import com.tamamusic.ui.theme.InkElevated
 import com.tamamusic.ui.theme.Muted
+import com.tamamusic.ui.theme.TamaMotion
+import com.tamamusic.ui.theme.TamaRadius
+import androidx.compose.ui.text.font.FontWeight
+import com.tamamusic.data.local.ImportMatcher
+import com.tamamusic.data.local.ImportPreviewRow
+import com.tamamusic.data.local.PlaylistTransferCodec
+import com.tamamusic.data.local.TransferFormat
+import com.tamamusic.domain.model.Track
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -54,18 +80,219 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val appContext = LocalContext.current.applicationContext
     val viewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.factory(
             container.preferencesStore,
+            container.libraryTransfer,
             container.listeningHistoryStore,
+            container.listeningStatsStore,
             container.lyricsStore,
+            container.trackCacheStore,
+            container.searchCacheStore,
+            container.detailCacheStore,
+            container.homeCacheStore,
+            container.audioCacheHolder,
+            imageCacheSizeBytes = {
+                withContext(Dispatchers.IO) {
+                    runCatching { appContext.imageLoader.diskCache?.size ?: 0L }.getOrDefault(0L)
+                }
+            },
+            clearImageCacheOp = {
+                runCatching { appContext.imageLoader.memoryCache?.clear() }
+                runCatching { appContext.imageLoader.diskCache?.clear() }
+            },
         ),
     )
     val personalizationEnabled by viewModel.personalizationEnabled.collectAsStateWithLifecycle()
+    val preferOriginals by viewModel.preferOriginals.collectAsStateWithLifecycle()
     val explorationLevel by viewModel.explorationLevel.collectAsStateWithLifecycle()
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
     val lyricsPreferences by viewModel.lyricsPreferences.collectAsStateWithLifecycle()
+    val audioCacheEnabled by viewModel.audioCacheEnabled.collectAsStateWithLifecycle()
+    val audioCacheMaxBytes by viewModel.audioCacheMaxBytes.collectAsStateWithLifecycle()
+    val lyricsPrefetchEnabled by viewModel.lyricsPrefetchEnabled.collectAsStateWithLifecycle()
+    val cacheStats by viewModel.cacheStats.collectAsStateWithLifecycle()
+    val transferStatus by viewModel.transferStatus.collectAsStateWithLifecycle()
+    val transferBusy by viewModel.transferBusy.collectAsStateWithLifecycle()
+    val library by container.libraryStore.libraryFlow.collectAsStateWithLifecycle(
+        initialValue = LibraryData(),
+    )
+    val hiddenArtists by container.hiddenArtistsStore.hiddenFlow.collectAsStateWithLifecycle(
+        initialValue = emptyList(),
+    )
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var cacheConfirmTarget by remember { mutableStateOf<String?>(null) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var exportSelection by remember { mutableStateOf<ExportSelection?>(null) }
+    var importPreview by remember { mutableStateOf<List<ImportPreviewRow>>(emptyList()) }
+    var importMatching by remember { mutableStateOf(false) }
+    var importDone by remember { mutableStateOf(0) }
+    var importTotal by remember { mutableStateOf(0) }
+    var importMatchingTitle by remember { mutableStateOf("") }
+    var importMatchingArtist by remember { mutableStateOf("") }
+    var importDefaultName by remember { mutableStateOf("Playlist impor") }
+    var importJob by remember { mutableStateOf<Job?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    // Deterministic default file names: playlist/favorites + ISO date.
+    fun datedFileName(base: String, extension: String): String {
+        val safeBase = PlaylistTransferCodec.safeFileName(base)
+        val date = LocalDate.now().toString()
+        return "$safeBase-$date.$extension"
+    }
+
+    var pendingCsvLibrary by remember { mutableStateOf<LibraryData?>(null) }
+    val csvExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        val pending = pendingCsvLibrary
+        pendingCsvLibrary = null
+        if (uri != null && pending != null) {
+            viewModel.exportCsvTo(uri, pending)
+        }
+    }
+
+    // M3U is one file per source playlist: queue through the SAF picker.
+    var m3uExportQueue by remember {
+        mutableStateOf<List<Pair<String, List<Track>>>>(emptyList())
+    }
+    var m3uExportIndex by remember { mutableStateOf(0) }
+    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+
+    val launchNextM3uExport = remember {
+        object : (Pair<String, List<Track>>) -> Unit {
+            lateinit var launcher: androidx.activity.result.ActivityResultLauncher<String>
+
+            override fun invoke(target: Pair<String, List<Track>>) {
+                pendingExport = PendingExport(target.first, target.second)
+                launcher.launch(datedFileName(target.first, "m3u8"))
+            }
+        }
+    }
+    val m3uExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri == null || pending == null) {
+            m3uExportQueue = emptyList()
+            m3uExportIndex = 0
+            return@rememberLauncherForActivityResult
+        }
+        viewModel.exportM3uTo(uri, pending.name, pending.tracks)
+        val nextIndex = m3uExportIndex + 1
+        val next = m3uExportQueue.getOrNull(nextIndex)
+        if (next != null) {
+            m3uExportIndex = nextIndex
+            launchNextM3uExport(next)
+        } else {
+            m3uExportQueue = emptyList()
+            m3uExportIndex = 0
+        }
+    }.also { launchNextM3uExport.launcher = it }
+
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importJob?.cancel()
+        importMatching = true
+        importDone = 0
+        importTotal = 0
+        importPreview = emptyList()
+        importJob = scope.launch {
+            try {
+                val (rows, _) = viewModel.readImportRows(uri)
+                if (rows.isEmpty()) {
+                    importMatching = false
+                    viewModel.failTransfer(
+                        appContext.getString(R.string.transfer_import_no_rows),
+                    )
+                    return@launch
+                }
+                importTotal = rows.size
+                importDefaultName = rows.firstOrNull { !it.sourcePlaylist.isNullOrBlank() }
+                    ?.sourcePlaylist ?: "Playlist impor"
+                val libraryTracks = library.favorites +
+                    library.playlists.flatMap { it.tracks }
+                val matcher = ImportMatcher(
+                    container.musicRepository,
+                    container.trackCacheStore,
+                )
+                val matched = withContext(Dispatchers.IO) {
+                    matcher.matchAll(rows, libraryTracks) { progress ->
+                        importDone = progress.index + 1
+                        importMatchingTitle = progress.title
+                        importMatchingArtist = progress.artist
+                    }
+                }
+                importPreview = matched
+                importMatching = false
+            } catch (cancelled: CancellationException) {
+                importMatching = false
+            } catch (error: Throwable) {
+                importMatching = false
+                importPreview = emptyList()
+                importDone = 0
+                viewModel.failTransfer(
+                    error.message?.takeIf { it.isNotBlank() }
+                        ?: appContext.getString(R.string.transfer_import_empty_file),
+                )
+            }
+        }
+    }
+
+    if (showExportSheet) {
+        ExportSheet(
+            library = library,
+            onDismiss = { showExportSheet = false },
+            onConfirm = { selection ->
+                exportSelection = selection
+                showExportSheet = false
+                when (selection.format) {
+                    TransferFormat.CSV -> {
+                        val subset = buildExportLibrary(library, selection)
+                        pendingCsvLibrary = subset
+                        val base = exportBaseName(library, selection)
+                        csvExportLauncher.launch(datedFileName(base, "csv"))
+                    }
+                    TransferFormat.M3U -> {
+                        val targets = buildM3uTargets(library, selection)
+                        m3uExportQueue = targets
+                        m3uExportIndex = 0
+                        targets.firstOrNull()?.let { launchNextM3uExport(it) }
+                    }
+                }
+            },
+        )
+    }
+
+    if (importMatching || importPreview.isNotEmpty()) {
+        ImportPreviewSheet(
+            library = library,
+            defaultNewPlaylistName = importDefaultName,
+            rows = importPreview,
+            matching = importMatching,
+            matchDone = importDone,
+            matchTotal = importTotal,
+            matchingTitle = importMatchingTitle,
+            matchingArtist = importMatchingArtist,
+            onCancelMatching = {
+                importJob?.cancel()
+                importMatching = false
+            },
+            onDismiss = {
+                importJob?.cancel()
+                importMatching = false
+                importPreview = emptyList()
+            },
+            onConfirm = { tracks, destination ->
+                importPreview = emptyList()
+                viewModel.commitImport(tracks, destination)
+            },
+        )
+    }
 
     Column(
         modifier = modifier
@@ -75,7 +302,7 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
@@ -97,20 +324,68 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
         ) {
             item(key = "title") {
-                Text(
-                    text = stringResource(R.string.settings_title),
-                    style = MaterialTheme.typography.displayMedium,
-                    color = Cream,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+                Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_eyebrow).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Gold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        style = MaterialTheme.typography.displayMedium,
+                        color = Cream,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.settings_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Muted,
+                    )
+                }
+            }
+
+            item(key = "group-discovery") {
+                SettingsGroupLabel(text = stringResource(R.string.settings_group_discovery))
+            }
+
+            item(key = "originality") {
+                SettingsCard(active = preferOriginals) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_prefer_originals),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Cream,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = stringResource(R.string.settings_prefer_originals_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.size(14.dp))
+                        Switch(
+                            checked = preferOriginals,
+                            onCheckedChange = viewModel::setPreferOriginals,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = Gold,
+                                checkedThumbColor = Ink,
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                                uncheckedThumbColor = Muted,
+                            ),
+                        )
+                    }
+                }
             }
 
             item(key = "personalization") {
-                SettingsCard {
+                SettingsCard(active = personalizationEnabled) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -175,6 +450,10 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "group-lyrics") {
+                SettingsGroupLabel(text = stringResource(R.string.settings_group_lyrics))
+            }
+
             item(key = "lyrics-background") {
                 SettingsCard {
                     Text(
@@ -215,7 +494,7 @@ fun SettingsScreen(
             }
 
             item(key = "lyrics-auto-scroll") {
-                SettingsCard {
+                SettingsCard(active = lyricsPreferences.autoScrollEnabled) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -243,6 +522,41 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            item(key = "lyrics-prefetch") {
+                SettingsCard(active = lyricsPrefetchEnabled) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_lyrics_prefetch),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Cream,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = stringResource(R.string.settings_lyrics_prefetch_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(Modifier.size(14.dp))
+                        Switch(
+                            checked = lyricsPrefetchEnabled,
+                            onCheckedChange = viewModel::setLyricsPrefetchEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = Gold,
+                                checkedThumbColor = Ink,
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                                uncheckedThumbColor = Muted,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            item(key = "group-data") {
+                SettingsGroupLabel(text = stringResource(R.string.settings_group_data))
             }
 
             item(key = "clear-recent-searches") {
@@ -292,6 +606,260 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            item(key = "group-transfer") {
+                SettingsGroupLabel(text = stringResource(R.string.settings_group_transfer))
+            }
+
+            item(key = "transfer-library") {
+                SettingsCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(Gold.copy(alpha = 0.12f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_transfer),
+                                contentDescription = null,
+                                tint = Gold,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_transfer_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Cream,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = stringResource(R.string.settings_transfer_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Muted,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    RetryButton(
+                        enabled = !transferBusy,
+                        onClick = { showExportSheet = true },
+                        label = stringResource(R.string.settings_export_csv),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.settings_transfer_m3u_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted.copy(alpha = 0.8f),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    RetryButton(
+                        enabled = !transferBusy,
+                        onClick = {
+                            importLauncher.launch(
+                                arrayOf("text/csv", "text/plain", "audio/x-mpegurl", "application/octet-stream"),
+                            )
+                        },
+                        label = stringResource(R.string.settings_import_file),
+                    )
+                    when (val status = transferStatus) {
+                        null -> Unit
+                        is TransferStatus.Exported -> {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.settings_transfer_done_export, status.tracks),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Gold,
+                            )
+                        }
+                        is TransferStatus.Imported -> {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.settings_transfer_done_import,
+                                    status.summary.playlistsCreated,
+                                    status.summary.tracksImported,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Gold,
+                            )
+                            if (status.summary.skippedRows > 0) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_transfer_skipped,
+                                        status.summary.skippedRows,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Muted,
+                                )
+                            }
+                        }
+                        is TransferStatus.Failed -> {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.settings_transfer_failed, status.message),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    if (transferBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_transfer_busy),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
+                        )
+                    }
+                }
+            }
+
+            item(key = "hidden-artists") {
+                SettingsCard {
+                    Text(
+                        text = stringResource(R.string.transfer_hidden_artists),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Cream,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = stringResource(R.string.transfer_hidden_artists_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Muted,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    if (hiddenArtists.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.transfer_hidden_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
+                        )
+                    } else {
+                        hiddenArtists.forEachIndexed { index, artist ->
+                            HiddenArtistRow(
+                                artist = artist,
+                                onRestore = {
+                                    scope.launch {
+                                        runCatching {
+                                            container.hiddenArtistsStore.restore(artist.key)
+                                        }
+                                    }
+                                },
+                            )
+                            if (index < hiddenArtists.lastIndex) {
+                                Spacer(Modifier.height(10.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "group-storage") {
+                SettingsGroupLabel(text = stringResource(R.string.settings_group_storage))
+            }
+
+            item(key = "audio-cache") {
+                SettingsCard(active = audioCacheEnabled) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_audio_cache_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Cream,
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                text = stringResource(R.string.settings_audio_cache_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(Modifier.size(14.dp))
+                        Switch(
+                            checked = audioCacheEnabled,
+                            onCheckedChange = viewModel::setAudioCacheEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = Gold,
+                                checkedThumbColor = Ink,
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                                uncheckedThumbColor = Muted,
+                            ),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(R.string.settings_audio_cache_size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Muted,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                        AudioCacheSize.entries.forEach { size ->
+                            BlurLevelChip(
+                                label = "${size.bytes / (1024L * 1024L)} MB",
+                                selected = AudioCacheSize.fromBytes(audioCacheMaxBytes) == size,
+                                onClick = { viewModel.setAudioCacheSize(size.bytes) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(
+                            R.string.settings_audio_cache_usage,
+                            formatCacheBytes(cacheStats.audioBytes),
+                            formatCacheBytes(AudioCacheSize.fromBytes(audioCacheMaxBytes).bytes),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = stringResource(R.string.settings_audio_cache_restart),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted.copy(alpha = 0.8f),
+                    )
+                }
+            }
+
+            item(key = "cache-stats") {
+                SettingsCard {
+                    CacheStatRow(
+                        title = stringResource(R.string.settings_cache_images),
+                        detail = formatCacheBytes(cacheStats.imageBytes),
+                        showClear = cacheStats.imageBytes > 0L,
+                        onClear = { cacheConfirmTarget = "images" },
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    CacheStatRow(
+                        title = stringResource(R.string.settings_cache_lyrics),
+                        detail = "${cacheStats.lyricsCount} · ${formatCacheBytes(cacheStats.lyricsBytes)}",
+                        showClear = cacheStats.lyricsCount > 0,
+                        onClear = { cacheConfirmTarget = "lyrics" },
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    CacheStatRow(
+                        title = stringResource(R.string.settings_cache_metadata),
+                        detail = "${stringResource(R.string.home_songs_count, cacheStats.metadataCount)} · ${formatCacheBytes(cacheStats.metadataBytes)}",
+                        showClear = cacheStats.metadataCount > 0,
+                        onClear = { cacheConfirmTarget = "metadata" },
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    CacheStatRow(
+                        title = stringResource(R.string.settings_cache_audio_saved),
+                        detail = formatCacheBytes(cacheStats.audioBytes),
+                        showClear = cacheStats.audioBytes > 0L,
+                        onClear = { cacheConfirmTarget = "audio" },
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    RetryButton(
+                        onClick = { cacheConfirmTarget = "all" },
+                        label = stringResource(R.string.settings_cache_clear_all),
+                    )
+                }
+            }
         }
     }
 
@@ -307,18 +875,182 @@ fun SettingsScreen(
             },
         )
     }
+
+    cacheConfirmTarget?.let { target ->
+        val title = when (target) {
+            "images" -> stringResource(R.string.settings_cache_images)
+            "lyrics" -> stringResource(R.string.settings_cache_lyrics)
+            "audio" -> stringResource(R.string.settings_cache_audio_saved)
+            "metadata" -> stringResource(R.string.settings_cache_metadata)
+            else -> stringResource(R.string.settings_cache_clear_all)
+        }
+        ConfirmDialog(
+            title = title,
+            body = stringResource(R.string.settings_cache_clear_body),
+            confirmLabel = stringResource(R.string.common_delete),
+            onDismiss = { cacheConfirmTarget = null },
+            onConfirm = {
+                when (target) {
+                    "images" -> viewModel.clearImageCache()
+                    "lyrics" -> viewModel.clearLyricsCache()
+                    "audio" -> viewModel.clearAudioCache()
+                    "metadata" -> viewModel.clearMetadataCache()
+                    else -> viewModel.clearAllCaches()
+                }
+                cacheConfirmTarget = null
+            },
+        )
+    }
+}
+
+private data class PendingExport(
+    val name: String,
+    val tracks: List<Track>,
+)
+
+/** Builds the LibraryData subset for a selective CSV export, preserving
+ *  each track's source playlist (and Favorit origin) for lossless return. */
+private fun buildExportLibrary(
+    library: LibraryData,
+    selection: ExportSelection,
+): LibraryData {
+    if (selection.trackIds.isNotEmpty()) {
+        // Per-song picks: keep each track under its first source playlist
+        // (or Favorit when it only lives there).
+        val favoriteIds = library.favorites.map { it.id }.toSet()
+        val favorites = library.favorites.filter { it.id in selection.trackIds }
+        val byId = library.favorites.associateBy { it.id }
+        val claimed = favorites.map { it.id }.toMutableSet()
+        val playlists = library.playlists.mapNotNull { playlist ->
+            val tracks = playlist.tracks.filter { track ->
+                track.id in selection.trackIds && claimed.add(track.id)
+            }
+            if (tracks.isEmpty()) {
+                null
+            } else {
+                com.tamamusic.data.local.UserPlaylist(
+                    id = playlist.id,
+                    name = playlist.name,
+                    createdAtMs = playlist.createdAtMs,
+                    updatedAtMs = playlist.updatedAtMs,
+                    tracks = tracks,
+                )
+            }
+        }
+        // Tracks picked per-song that exist only in playlists keep their
+        // playlist grouping; favorites-only tracks stay in favorites.
+        val covered = claimed + playlists.flatMap { it.tracks }.map { it.id }.toSet()
+        val leftovers = selection.trackIds
+            .filter { it !in covered }
+            .mapNotNull { id ->
+                byId[id] ?: library.playlists.flatMap { it.tracks }.firstOrNull { it.id == id }
+            }
+        return LibraryData(
+            playlists = playlists,
+            favorites = favorites + leftovers.filter { it.id in favoriteIds },
+        )
+    }
+    return LibraryData(
+        favorites = if (selection.includeFavorites) library.favorites else emptyList(),
+        playlists = library.playlists.filter { it.id in selection.playlistIds },
+    )
+}
+
+/** M3U targets grouped by source playlist (plus Favorit), skipping empties. */
+private fun buildM3uTargets(
+    library: LibraryData,
+    selection: ExportSelection,
+): List<Pair<String, List<Track>>> {
+    if (selection.trackIds.isNotEmpty()) {
+        val subset = buildExportLibrary(library, selection)
+        val targets = mutableListOf<Pair<String, List<Track>>>()
+        if (subset.favorites.isNotEmpty()) {
+            targets += "Favorit" to subset.favorites
+        }
+        subset.playlists.forEach { playlist ->
+            if (playlist.tracks.isNotEmpty()) targets += playlist.name to playlist.tracks
+        }
+        return targets
+    }
+    val targets = mutableListOf<Pair<String, List<Track>>>()
+    if (selection.includeFavorites && library.favorites.isNotEmpty()) {
+        targets += "Favorit" to library.favorites
+    }
+    library.playlists
+        .filter { it.id in selection.playlistIds && it.tracks.isNotEmpty() }
+        .forEach { targets += it.name to it.tracks }
+    return targets
+}
+
+/** Short base name for the default CSV file name. */
+private fun exportBaseName(library: LibraryData, selection: ExportSelection): String {
+    val names = mutableListOf<String>()
+    if (selection.includeFavorites) names += "Favorit"
+    library.playlists
+        .filter { it.id in selection.playlistIds }
+        .forEach { names += it.name }
+    return when {
+        selection.trackIds.isNotEmpty() -> "Pilihan"
+        names.size == 1 -> names.first()
+        names.isNotEmpty() -> names.joinToString("+")
+        else -> "tamamusic-library"
+    }
+}
+
+@Composable
+private fun HiddenArtistRow(
+    artist: HiddenArtist,
+    onRestore: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        com.tamamusic.ui.components.TrackArtwork(
+            url = artist.artworkUrl,
+            modifier = Modifier.size(40.dp),
+            cornerRadius = TamaRadius.sm,
+            placeholderIconSize = 16.dp,
+        )
+        Spacer(Modifier.width(11.dp))
+        Text(
+            text = artist.name,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Cream,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+        RetryButton(
+            onClick = onRestore,
+            label = stringResource(R.string.transfer_hidden_restore),
+        )
+    }
+}
+
+@Composable
+private fun SettingsGroupLabel(text: String) {
+    Text(
+        text = text.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        color = Gold.copy(alpha = 0.8f),
+        modifier = Modifier.padding(top = 18.dp, bottom = 2.dp, start = 2.dp),
+    )
 }
 
 @Composable
 private fun SettingsCard(
     modifier: Modifier = Modifier,
+    active: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val borderColor by animateColorAsState(
+        targetValue = if (active) Gold.copy(alpha = 0.32f) else Hairline,
+        animationSpec = tween(TamaMotion.standard),
+        label = "settings-card-border",
+    )
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = InkElevated,
-        border = BorderStroke(1.dp, Hairline),
+        shape = RoundedCornerShape(22.dp),
+        color = Color.White.copy(alpha = 0.035f),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             content()
@@ -332,18 +1064,79 @@ private fun BlurLevelChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val background by animateColorAsState(
+        targetValue = if (selected) Gold else Ink,
+        animationSpec = tween(TamaMotion.standard),
+        label = "settings-chip-background",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) Ink else Cream,
+        animationSpec = tween(TamaMotion.standard),
+        label = "settings-chip-content",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) Gold else Hairline,
+        animationSpec = tween(TamaMotion.standard),
+        label = "settings-chip-border",
+    )
     Surface(
         onClick = onClick,
+        modifier = Modifier.pressScale(interaction, pressedScale = 0.94f),
         shape = CircleShape,
-        color = if (selected) Gold else Ink,
-        contentColor = if (selected) Ink else Cream,
-        border = BorderStroke(1.dp, if (selected) Gold else Hairline),
+        color = background,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, borderColor),
+        interactionSource = interaction,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) Ink else Cream,
+            color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
         )
     }
+}
+
+@Composable
+private fun CacheStatRow(
+    title: String,
+    detail: String,
+    showClear: Boolean,
+    onClear: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = Cream,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+        }
+        if (showClear) {
+            Spacer(modifier = Modifier.size(12.dp))
+            RetryButton(
+                onClick = onClear,
+                label = stringResource(R.string.common_delete),
+            )
+        }
+    }
+}
+
+private fun formatCacheBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    var value = bytes.toDouble()
+    var unit = "B"
+    for (next in listOf("KB", "MB", "GB")) {
+        value /= 1024.0
+        unit = next
+        if (value < 1024.0) break
+    }
+    return String.format(Locale.US, "%.1f %s", value, unit)
 }

@@ -8,6 +8,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import com.metrolist.innertubex.sabr.ExperimentalSabrApi
 import com.metrolist.innertubex.sabr.SabrAudioStream
+import com.metrolist.innertubex.sabr.SabrVideoStream
 import com.tamamusic.domain.model.ResolvedStream
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
@@ -27,13 +28,17 @@ import java.io.IOException
  * Bridges InnerTubeX's SABR byte flow into ExoPlayer's blocking [DataSource] API.
  * A background producer keeps a bounded buffer, and ExoPlayer re-opens the source
  * with a byte position when the user seeks (translated to a playback timestamp).
+ *
+ * The same bridge serves audio-only and video-only streams; [video] selects the
+ * matching SABR stream for the bootstrap that was resolved for that track.
  */
 @OptIn(ExperimentalSabrApi::class)
 @UnstableApi
-internal class SabrAudioDataSource(
+internal class SabrStreamDataSource(
     private val httpClient: HttpClient,
     private val stream: ResolvedStream.Sabr,
     private val uri: Uri,
+    private val video: Boolean = false,
 ) : DataSource {
 
     private var channel: Channel<ByteArray>? = null
@@ -72,13 +77,22 @@ internal class SabrAudioDataSource(
 
         producer = producerScope.launch {
             try {
-                val audioStream = SabrAudioStream(
-                    httpClient = httpClient,
-                    bootstrap = stream.bootstrap,
-                    initialPlayerTimeMs = startTimeMs,
-                    playbackPositionMs = { stream.timeMsForBytePosition(startBytePosition + bytesRead) },
-                )
-                audioStream.bytes().collect { chunk ->
+                val byteFlow = if (video) {
+                    SabrVideoStream(
+                        httpClient = httpClient,
+                        bootstrap = stream.bootstrap,
+                        initialPlayerTimeMs = startTimeMs,
+                        playbackPositionMs = { stream.timeMsForBytePosition(startBytePosition + bytesRead) },
+                    ).bytes()
+                } else {
+                    SabrAudioStream(
+                        httpClient = httpClient,
+                        bootstrap = stream.bootstrap,
+                        initialPlayerTimeMs = startTimeMs,
+                        playbackPositionMs = { stream.timeMsForBytePosition(startBytePosition + bytesRead) },
+                    ).bytes()
+                }
+                byteFlow.collect { chunk ->
                     if (chunk.isNotEmpty()) {
                         chunkChannel.send(chunk)
                     }

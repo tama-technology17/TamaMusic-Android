@@ -67,4 +67,5 @@ object ErrorText {
     const val UNAVAILABLE = "Lagu ini tidak tersedia untuk diputar saat ini."
     const val VERIFICATION = "YouTube meminta verifikasi untuk lagu ini. Coba lagu lain."
     const val GENERIC = "Terjadi kesalahan. Coba lagi."
+    const val VIDEO_UNAVAILABLE = "Video tidak tersedia untuk lagu ini."
 }

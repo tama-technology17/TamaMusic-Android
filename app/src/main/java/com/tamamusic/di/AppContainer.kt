@@ -2,11 +2,17 @@ package com.tamamusic.di
 
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
+import com.tamamusic.data.local.DetailCacheStore
+import com.tamamusic.data.local.HiddenArtistsStore
 import com.tamamusic.data.local.HomeCacheStore
 import com.tamamusic.data.local.LibraryStore
+import com.tamamusic.data.local.LibraryTransfer
 import com.tamamusic.data.local.ListeningHistoryStore
+import com.tamamusic.data.local.ListeningStatsStore
 import com.tamamusic.data.local.LyricsStore
 import com.tamamusic.data.local.PreferencesStore
+import com.tamamusic.data.local.SearchCacheStore
+import com.tamamusic.data.local.TrackCacheStore
 import com.tamamusic.data.lyrics.LyricsManager
 import com.tamamusic.data.lyrics.LyricsProviders
 import com.tamamusic.data.remote.InnerTubeClient
@@ -14,7 +20,13 @@ import com.tamamusic.data.remote.InnerTubeStreamProvider
 import com.tamamusic.data.remote.StreamProvider
 import com.tamamusic.data.repository.InnerTubeMusicRepository
 import com.tamamusic.data.repository.MusicRepository
+import com.tamamusic.player.AudioCacheHolder
 import com.tamamusic.player.PlayerManager
+import com.tamamusic.ui.components.ArtworkPrefetcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Minimal manual dependency container. One instance lives in the Application.
@@ -24,9 +36,15 @@ class AppContainer(context: Context) {
     val innerTubeClient: InnerTubeClient = InnerTubeClient()
     val streamProvider: StreamProvider = InnerTubeStreamProvider(innerTubeClient)
     val listeningHistoryStore: ListeningHistoryStore = ListeningHistoryStore(context)
+    val listeningStatsStore: ListeningStatsStore = ListeningStatsStore(context)
     val libraryStore: LibraryStore = LibraryStore(context)
+    val trackCacheStore: TrackCacheStore = TrackCacheStore(context)
+    val libraryTransfer: LibraryTransfer = LibraryTransfer(context, libraryStore, trackCacheStore)
+    val hiddenArtistsStore: HiddenArtistsStore = HiddenArtistsStore(context)
     val preferencesStore: PreferencesStore = PreferencesStore(context)
     val homeCacheStore: HomeCacheStore = HomeCacheStore(context)
+    val searchCacheStore: SearchCacheStore = SearchCacheStore(context)
+    val detailCacheStore: DetailCacheStore = DetailCacheStore(context)
     val lyricsStore: LyricsStore = LyricsStore(context)
     val lyricsManager: LyricsManager = LyricsManager(
         providers = LyricsProviders(
@@ -36,11 +54,67 @@ class AppContainer(context: Context) {
         ),
         store = lyricsStore,
     )
+    val artworkPrefetcher: ArtworkPrefetcher = ArtworkPrefetcher(context)
+    val audioCacheHolder: AudioCacheHolder = AudioCacheHolder(context)
     val musicRepository: MusicRepository = InnerTubeMusicRepository(
         client = innerTubeClient,
         historyStore = listeningHistoryStore,
         preferencesStore = preferencesStore,
         homeCacheStore = homeCacheStore,
+        trackCacheStore = trackCacheStore,
+        searchCacheStore = searchCacheStore,
+        detailCacheStore = detailCacheStore,
+        hiddenArtistsStore = hiddenArtistsStore,
     )
-    val playerManager: PlayerManager = PlayerManager(context, listeningHistoryStore)
+
+    @Volatile
+    var lyricsPrefetchEnabled: Boolean = true
+        private set
+
+    val playerManager: PlayerManager = PlayerManager(
+        context = context,
+        historyStore = listeningHistoryStore,
+        statsStore = listeningStatsStore,
+        trackCacheStore = trackCacheStore,
+        streamPrefetch = { videoId -> streamProvider.prefetch(videoId) },
+        artworkPrefetch = { track -> artworkPrefetcher.prefetchTrack(track) },
+        lyricsPrefetch = { track -> lyricsManager.prefetch(track) },
+        lyricsPrefetchEnabled = { lyricsPrefetchEnabled },
+        videoPrefetch = { videoId -> streamProvider.prefetch(videoId, wantVideo = true) },
+        preferencesStore = preferencesStore,
+    )
+
+    init {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // Load file-backed caches off the main thread so first keys/snapshots
+        // are answered from memory where possible.
+        scope.launch {
+            // Fold the pre-existing raw history into the long-range stats
+            // buckets before playback can finalize a session in this process.
+            runCatching {
+                listeningStatsStore.backfillIfNeeded(listeningHistoryStore.events())
+            }
+        }
+        scope.launch {
+            runCatching { trackCacheStore.warmUp() }
+            runCatching { searchCacheStore.warmUp() }
+            runCatching { detailCacheStore.warmUp() }
+            runCatching { lyricsStore.warmUp() }
+        }
+        scope.launch {
+            preferencesStore.audioCacheEnabledFlow.collect { enabled ->
+                audioCacheHolder.applyEnabled(enabled)
+            }
+        }
+        scope.launch {
+            preferencesStore.audioCacheMaxBytesFlow.collect { bytes ->
+                audioCacheHolder.applyMaxBytes(bytes)
+            }
+        }
+        scope.launch {
+            preferencesStore.lyricsPrefetchFlow.collect { enabled ->
+                lyricsPrefetchEnabled = enabled
+            }
+        }
+    }
 }

@@ -7,6 +7,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -23,13 +24,19 @@ class MusicService : MediaSessionService() {
         super.onCreate()
         val container = (application as TamaMusicApplication).container
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(
-                TrackDataSourceFactory(
-                    streamProvider = container.streamProvider,
-                    httpClient = container.innerTubeClient.httpClient,
-                ),
-            )
+        val trackDataSourceFactory = TrackDataSourceFactory(
+            streamProvider = container.streamProvider,
+            httpClient = container.innerTubeClient.httpClient,
+            audioCacheHolder = container.audioCacheHolder,
+        )
+        val audioSourceFactory = DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(trackDataSourceFactory)
+        // Video failures must fall back to audio quickly instead of retrying
+        // a track that has no playable video stream.
+        val videoSourceFactory = DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(trackDataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+        val mediaSourceFactory = TrackMediaSourceFactory(audioSourceFactory, videoSourceFactory)
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)

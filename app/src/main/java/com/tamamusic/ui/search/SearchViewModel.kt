@@ -72,6 +72,8 @@ class SearchViewModel(
                         )
                     }
 
+                    showCachedResults(query)
+
                     when (val result = repository.searchSongs(query)) {
                         is AppResult.Success -> {
                             preferencesStore?.addRecentSearch(query)
@@ -92,6 +94,14 @@ class SearchViewModel(
                         is AppResult.Failure -> _state.update {
                             if (it.query != query) {
                                 it
+                            } else if (it.results.isNotEmpty()) {
+                                // Cached results are already on screen; a
+                                // failed refresh should not blank them.
+                                it.copy(
+                                    isLoading = false,
+                                    hasSearched = true,
+                                    errorMessage = null,
+                                )
                             } else {
                                 it.copy(
                                     isLoading = false,
@@ -103,6 +113,27 @@ class SearchViewModel(
                         }
                     }
                 }
+        }
+    }
+
+    /**
+     * Shows the last ranked results for [query] instantly while the network
+     * search runs underneath (stale-while-revalidate).
+     */
+    private suspend fun showCachedResults(query: String) {
+        val cached = repository.cachedSearchResults(query)
+        if (cached.isNullOrEmpty()) return
+        _state.update {
+            if (it.query != query) {
+                it
+            } else {
+                it.copy(
+                    results = cached,
+                    isLoading = true,
+                    hasSearched = true,
+                    errorMessage = null,
+                )
+            }
         }
     }
 
@@ -129,6 +160,7 @@ class SearchViewModel(
         _query.value = current
         _state.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
+            showCachedResults(current)
             when (val result = repository.searchSongs(current)) {
                 is AppResult.Success -> {
                     preferencesStore?.addRecentSearch(current)
@@ -143,12 +175,16 @@ class SearchViewModel(
                 }
 
                 is AppResult.Failure -> _state.update {
-                    it.copy(
-                        isLoading = false,
-                        results = emptyList(),
-                        hasSearched = true,
-                        errorMessage = result.message,
-                    )
+                    if (it.results.isNotEmpty()) {
+                        it.copy(isLoading = false, hasSearched = true, errorMessage = null)
+                    } else {
+                        it.copy(
+                            isLoading = false,
+                            results = emptyList(),
+                            hasSearched = true,
+                            errorMessage = result.message,
+                        )
+                    }
                 }
             }
         }

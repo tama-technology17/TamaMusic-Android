@@ -30,6 +30,13 @@ sealed interface HomeUiState {
     data class Error(val message: String) : HomeUiState
 }
 
+data class ContinueItem(
+    val track: Track,
+    val progress: Float,
+    val completed: Boolean,
+    val lastPlayedMs: Long,
+)
+
 class HomeViewModel(
     private val repository: MusicRepository,
     private val historyStore: ListeningHistoryStore? = null,
@@ -39,22 +46,38 @@ class HomeViewModel(
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
 
     /**
-     * Recently played tracks, newest first, deduplicated by track id. Kept in
-     * the ViewModel so the "Terus dengarkan" rail survives navigation.
+     * Recently played tracks, newest first, deduplicated by track id. The real
+     * progress from the listening history drives the resume cards, so no fake
+     * percentage is ever displayed.
      */
-    val continueTracks: StateFlow<List<Track>> = historyStore?.eventsFlow
+    val continueItems: StateFlow<List<ContinueItem>> = historyStore?.eventsFlow
         ?.map { events ->
             events.asReversed()
                 .distinctBy { it.trackId }
                 .take(8)
-                .map { it.toTrack() }
+                .map { event ->
+                    val total = event.durationMs.takeIf { it > 0L }
+                        ?: event.durationSeconds?.times(1_000L)
+                        ?: 0L
+                    val progress = if (total > 0L) {
+                        (event.playedMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    ContinueItem(
+                        track = event.toTrack(),
+                        progress = progress,
+                        completed = event.completed || progress >= 0.95f,
+                        lastPlayedMs = event.timestampMs,
+                    )
+                }
         }
         ?.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = emptyList<Track>(),
+            initialValue = emptyList<ContinueItem>(),
         )
-        ?: MutableStateFlow(emptyList<Track>()).asStateFlow()
+        ?: MutableStateFlow(emptyList<ContinueItem>()).asStateFlow()
 
     @Volatile
     private var historyDirty = false
@@ -91,6 +114,15 @@ class HomeViewModel(
         val epoch = refreshEpoch
 
         loadJob = viewModelScope.launch {
+            // Paint the last saved payload immediately (still marked as
+            // refreshing) so a cold start never sits on the skeleton while
+            // the network aggregation runs.
+            if (_state.value !is HomeUiState.Ready) {
+                val cached = repository.cachedHomeSections()
+                if (cached.isNotEmpty()) {
+                    _state.value = HomeUiState.Ready(cached, isRefreshing = true)
+                }
+            }
             _state.value = when (val result = repository.homeSections(epoch)) {
                 is AppResult.Success -> {
                     if (result.value.isEmpty()) {

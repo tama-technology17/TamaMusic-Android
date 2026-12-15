@@ -3,6 +3,27 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Release signing is opt-in: credentials live in keystore.properties at the
+// repo root (gitignored, never committed). Without it, debug builds work as
+// usual and release simply fails with a clear Gradle message.
+val keystorePropertyValues: Map<String, String> = run {
+    val propsFile = rootProject.file("keystore.properties")
+    if (!propsFile.exists()) {
+        emptyMap()
+    } else {
+        propsFile.readLines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .mapNotNull { line ->
+                val separator = line.indexOf('=')
+                if (separator <= 0) null else line.substring(0, separator).trim() to
+                    line.substring(separator + 1).trim()
+            }
+            .toMap()
+    }
+}
+val hasReleaseSigning = keystorePropertyValues["storeFile"] != null
+
 android {
     namespace = "com.tamamusic"
     compileSdk = 37
@@ -12,11 +33,22 @@ android {
         applicationId = "com.tamamusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.6.0"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = file(keystorePropertyValues.getValue("storeFile"))
+                storePassword = keystorePropertyValues["storePassword"]
+                keyAlias = keystorePropertyValues["keyAlias"]
+                keyPassword = keystorePropertyValues["keyPassword"]
+            }
         }
     }
 
@@ -28,6 +60,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -90,6 +125,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.lyrics.core)
     implementation(libs.innertubex)
+    implementation(libs.reorderable)
 
     testImplementation(libs.junit)
 }
+

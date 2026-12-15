@@ -4,12 +4,15 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import coil3.BitmapImage
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import com.tamamusic.TamaMusicApplication
 import com.tamamusic.ui.theme.Ink
 import com.tamamusic.util.ArtworkUrl
 import kotlinx.coroutines.Dispatchers
@@ -23,15 +26,27 @@ import kotlinx.coroutines.withContext
 @Composable
 fun rememberArtworkColor(url: String?, sizePx: Int = 40): Color {
     val context = LocalContext.current
-    val state by produceState(initialValue = Ink, key1 = url, key2 = sizePx) {
+    val trackCacheStore = remember(context) {
+        (context.applicationContext as? TamaMusicApplication)?.container?.trackCacheStore
+    }
+    // Colours survive process death in the track cache, so returning songs
+    // tint instantly instead of re-decoding a thumbnail first.
+    val remembered = remember(url, trackCacheStore) {
+        trackCacheStore?.dominantColorFor(url)?.let { Color(it) }
+    }
+    val state by produceState(initialValue = remembered ?: Ink, key1 = url, key2 = sizePx) {
         if (url.isNullOrBlank()) {
             value = Ink
+            return@produceState
+        }
+        trackCacheStore?.dominantColorFor(url)?.let { argb ->
+            value = Color(argb)
             return@produceState
         }
         val sampled = withContext(Dispatchers.IO) {
             runCatching {
                 val request = ImageRequest.Builder(context)
-                    .data(ArtworkUrl.upgraded(url, 128))
+                    .data(ArtworkUrl.sized(url, 128))
                     .size(sizePx, sizePx)
                     .build()
                 val result = context.imageLoader.execute(request)
@@ -39,7 +54,10 @@ fun rememberArtworkColor(url: String?, sizePx: Int = 40): Color {
                 image?.bitmap?.let(::dominantColor)
             }.getOrNull()
         }
-        if (sampled != null) value = sampled
+        if (sampled != null) {
+            value = sampled
+            trackCacheStore?.rememberDominantColor(url, sampled.toArgb())
+        }
     }
     return state
 }

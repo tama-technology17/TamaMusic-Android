@@ -12,3 +12,4 @@ captures/
 *.keystore
 .kotlin/
 *.apk
+keystore.properties

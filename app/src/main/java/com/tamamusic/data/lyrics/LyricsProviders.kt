@@ -384,6 +384,10 @@ class LyricsProviders(
                             text = syllable.content,
                             startMs = syllable.start,
                             endMs = syllable.end,
+                            phonetic = syllable.phonetic?.takeIf { it.isNotBlank() }
+                                ?: Romanizer.romanize(syllable.content),
+                            phoneticSeparatorBefore = syllable.phoneticSeparatorBefore
+                                ?.takeIf { it.isNotEmpty() },
                         )
                     }
                     LyricsLine(
@@ -391,6 +395,8 @@ class LyricsProviders(
                         startMs = line.start,
                         endMs = line.end,
                         words = words,
+                        phonetic = line.phonetic?.takeIf { it.isNotBlank() }
+                            ?: buildLinePhonetic(words),
                     )
                 }
 
@@ -398,6 +404,7 @@ class LyricsProviders(
                     text = line.content,
                     startMs = line.start,
                     endMs = line.end,
+                    phonetic = Romanizer.romanize(line.content),
                 )
 
                 else -> null
@@ -442,6 +449,21 @@ class LyricsProviders(
             lines = lines,
             attribution = attribution,
         )
+    }
+
+    /** Joins per-word phonetics with their provider separators, falling
+     *  back to spaces. Returns null when no word carries a phonetic. */
+    private fun buildLinePhonetic(words: List<com.tamamusic.domain.model.LyricsWord>): String? {
+        if (words.none { it.phonetic != null }) return null
+        val out = StringBuilder()
+        words.forEachIndexed { index, word ->
+            val phonetic = word.phonetic ?: return@forEachIndexed
+            if (index > 0 && out.isNotEmpty()) {
+                out.append(word.phoneticSeparatorBefore ?: " ")
+            }
+            out.append(phonetic)
+        }
+        return out.toString().takeIf { it.isNotBlank() }
     }
 
     private suspend fun fetchText(

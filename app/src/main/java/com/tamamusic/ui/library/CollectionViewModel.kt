@@ -6,9 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.tamamusic.data.local.LibraryData
 import com.tamamusic.data.local.LibraryStore
 import com.tamamusic.data.local.ListeningHistoryStore
+import com.tamamusic.data.local.TrackCacheStore
 import com.tamamusic.domain.model.ListeningEvent
 import com.tamamusic.domain.model.SIGNAL_PLAY
 import com.tamamusic.domain.model.Track
+import com.tamamusic.player.PlayerManager
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -45,6 +47,28 @@ internal fun recentTracks(events: List<ListeningEvent>): List<Track> =
         .distinctBy { it.id }
         .take(30)
 
+/** Moves one element; out-of-range indices return the list unchanged. */
+internal fun reorderTracks(tracks: List<Track>, fromIndex: Int, toIndex: Int): List<Track> {
+    if (fromIndex !in tracks.indices || toIndex !in tracks.indices || fromIndex == toIndex) {
+        return tracks
+    }
+    val mutable = tracks.toMutableList()
+    mutable.add(toIndex, mutable.removeAt(fromIndex))
+    return mutable
+}
+
+/** Local playlist search: case-insensitive match on title, artist or album.
+ *  A blank query returns the list untouched (same instance order). */
+internal fun filterPlaylistTracks(tracks: List<Track>, query: String): List<Track> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return tracks
+    return tracks.filter { track ->
+        track.title.lowercase().contains(needle) ||
+            track.artist.lowercase().contains(needle) ||
+            track.album.orEmpty().lowercase().contains(needle)
+    }
+}
+
 internal fun mostPlayedTracks(events: List<ListeningEvent>): List<Track> {
     val playable = events.filter { it.signal == SIGNAL_PLAY && it.playedMs >= 10_000L }
     val counts = playable.groupingBy { it.trackId }.eachCount()
@@ -62,6 +86,8 @@ class CollectionViewModel(
     private val store: LibraryStore,
     historyStore: ListeningHistoryStore,
     private val kind: CollectionKind,
+    private val trackCacheStore: TrackCacheStore? = null,
+    private val playerManager: PlayerManager? = null,
 ) : ViewModel() {
 
     val libraryState: StateFlow<LibraryData> = store.libraryFlow.stateIn(
@@ -82,18 +108,37 @@ class CollectionViewModel(
         )
 
     val tracks: StateFlow<List<Track>> = combine(store.libraryFlow, historyStore.eventsFlow) { library, events ->
-        when (kind) {
+        val raw = when (kind) {
             CollectionKind.Favorites -> library.favorites
             CollectionKind.Recent -> recentTracks(events)
             CollectionKind.MostPlayed -> mostPlayedTracks(events)
             is CollectionKind.Playlist -> library.playlists
                 .firstOrNull { it.id == kind.playlistId }?.tracks.orEmpty()
         }
+        // Enrich snapshots (notably imported tracks that arrived without
+        // artwork) from everything seen before, same as repository paths.
+        val cache = trackCacheStore ?: return@combine raw
+        raw.map { track -> cache.mergeInto(track) }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = emptyList(),
     )
+
+    /**
+     * Reorders the opened playlist: persist first (the UI list follows the
+     * store emission), then sync the live player queue to the same order.
+     */
+    suspend fun move(fromIndex: Int, toIndex: Int) {
+        val playlistKind = kind as? CollectionKind.Playlist ?: return
+        val current = tracks.value
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) {
+            return
+        }
+        val orderedIds = reorderTracks(current, fromIndex, toIndex).map { it.id }
+        store.moveInPlaylist(playlistKind.playlistId, fromIndex, toIndex)
+        playerManager?.syncQueueOrder(orderedIds)
+    }
 
     fun remove(track: Track) {
         val playlistKind = kind as? CollectionKind.Playlist ?: return
@@ -118,10 +163,12 @@ class CollectionViewModel(
             store: LibraryStore,
             historyStore: ListeningHistoryStore,
             kind: CollectionKind,
+            trackCacheStore: TrackCacheStore? = null,
+            playerManager: PlayerManager? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                CollectionViewModel(store, historyStore, kind) as T
+                CollectionViewModel(store, historyStore, kind, trackCacheStore, playerManager) as T
         }
     }
 }

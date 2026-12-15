@@ -7,6 +7,25 @@ fun formatDuration(seconds: Int?): String {
     return formatMillis(seconds * 1000L)
 }
 
+/**
+ * Human Indonesian listening total for the statistics page:
+ * "45 detik", "12 menit", "1 jam", "12 jam 34 menit". Values are floored
+ * to whole units so a partially played minute never rounds itself up.
+ */
+fun formatListeningDuration(millis: Long): String {
+    if (millis <= 0L) return "0 menit"
+    val totalSeconds = millis / 1000L
+    if (totalSeconds < 60L) return "$totalSeconds detik"
+    val totalMinutes = totalSeconds / 60L
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours > 0L && minutes > 0L -> "$hours jam $minutes menit"
+        hours > 0L -> "$hours jam"
+        else -> "$minutes menit"
+    }
+}
+
 fun formatMillis(millis: Long): String {
     if (millis <= 0L) return "0:00"
     val totalSeconds = millis / 1000L
