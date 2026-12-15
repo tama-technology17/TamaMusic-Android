@@ -167,6 +167,17 @@ class PlaylistTransferCodecTest {
     }
 
     @Test
+    fun m3uRoundTripKeepsNonBmpCharactersAlongsideEscapes() {
+        val original = listOf(track(title = "\uD83C\uDFB5 +1", artist = "DJ \uD83C\uDFB5+"))
+        val parsed = PlaylistTransferCodec.parseM3u(
+            PlaylistTransferCodec.exportM3u("Mix", original),
+        )
+        val restored = parsed.playlists.single().tracks.single()
+        assertEquals("\uD83C\uDFB5 +1", restored.title)
+        assertEquals("DJ \uD83C\uDFB5+", restored.artist)
+    }
+
+    @Test
     fun foreignM3uWithoutTamaMetadataStillImports() {
         val m3u = """
             #EXTM3U

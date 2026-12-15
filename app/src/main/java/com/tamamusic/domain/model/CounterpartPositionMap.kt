@@ -35,4 +35,24 @@ data class CounterpartPositionMap(
     }
 
     fun mapPosition(positionMs: Long): Long = mappedPosition(positionMs) ?: positionMs.coerceAtLeast(0L)
+
+    /**
+     * True when this map is effectively the identity over its coverage:
+     * segments start at 0, are contiguous, and every source start equals its
+     * target start. Non-identity maps cannot be honored correctly today
+     * (fetch-time mapping does not shift presentation timestamps, and direct
+     * streams cannot be mapped at all), so callers must reject them rather
+     * than play a drifted video.
+     */
+    fun isIdentityLike(): Boolean {
+        if (segments.isEmpty()) return false
+        var expectedStart = 0L
+        for (segment in segments.sortedBy { it.sourceStartMs }) {
+            if (segment.sourceStartMs != expectedStart || segment.targetStartMs != segment.sourceStartMs) {
+                return false
+            }
+            expectedStart += segment.durationMs
+        }
+        return true
+    }
 }

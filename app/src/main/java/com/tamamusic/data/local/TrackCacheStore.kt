@@ -155,7 +155,11 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
     fun rememberDominantColor(url: String?, colorArgb: Int) {
         if (url.isNullOrBlank()) return
         if (!loaded) {
-            scope.launch { ensureLoaded() }
+            scope.launch {
+                ensureLoaded()
+                // Re-apply once loaded instead of silently dropping it.
+                rememberDominantColor(url, colorArgb)
+            }
             return
         }
         val changed = lock.withLock {
@@ -185,6 +189,9 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
         lock.withLock {
             tracks.clear()
             dominantColors.clear()
+            // Mark loaded under the same lock ensureLoaded uses, so a racing
+            // first load cannot resurrect the just-cleared file contents.
+            loaded = true
         }
         withContext(Dispatchers.IO) {
             writeMutex.withLock {

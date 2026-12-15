@@ -3,6 +3,8 @@ package com.tamamusic.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.Track
 import com.tamamusic.domain.model.artistKey
@@ -11,7 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 
-private val Context.hiddenArtistsDataStore by preferencesDataStore(name = "tama_hidden_artists")
+private val Context.hiddenArtistsDataStore by preferencesDataStore(name = "tama_hidden_artists", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 /** One hidden artist as shown in Settings ("Artis tersembunyi"). [key] is the
  *  same key [TasteProfile] uses internally: artistId, or "name:<primary>". */

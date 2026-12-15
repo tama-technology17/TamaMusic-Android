@@ -58,6 +58,61 @@ class MusicVideoCandidateTest {
     }
 
     @Test
+    fun lyricVideoIsAcceptedWhenNoOfficialVideoExists() {
+        val candidates = listOf(
+            candidate("cover1", "drivers license (Official Music Video)", artists = listOf("Some Cover Band"), durationSeconds = 240, musicVideoType = "OMV"),
+            candidate("lyric1", "drivers license (Lyrics)", durationSeconds = 242, musicVideoType = "VIDEO"),
+        )
+
+        assertEquals(
+            "lyric1",
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun unofficialVideoWithMatchingMetadataIsRejected() {
+        // Title/artist/duration all match, but the type is neither an
+        // official music video nor a lyric video: never pick it.
+        val candidates = listOf(
+            candidate("fan1", "drivers license", durationSeconds = 242, musicVideoType = "UGC"),
+        )
+
+        assertNull(
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun officialVideoWithWrongDurationIsRejected() {
+        val candidates = listOf(
+            candidate("live1", "drivers license (Official Music Video)", durationSeconds = 302, musicVideoType = "OMV"),
+        )
+
+        assertNull(
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
     fun weakMatchesAreRejected() {
         val candidates = listOf(
             candidate("x1", "unrelated karaoke version", artists = listOf("Someone Else"), durationSeconds = 300),

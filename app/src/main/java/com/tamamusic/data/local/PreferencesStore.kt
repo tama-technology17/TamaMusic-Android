@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -13,7 +15,7 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import kotlin.math.abs
 
-private val Context.appPreferencesDataStore by preferencesDataStore(name = "tama_preferences")
+private val Context.appPreferencesDataStore by preferencesDataStore(name = "tama_preferences", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 /** Small on-device preferences: personalization toggle and recent searches. */
 class PreferencesStore(context: Context) {

@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.DayTrackBucket
 import com.tamamusic.domain.model.ListeningEvent
@@ -19,7 +21,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-private val Context.listeningStatsDataStore by preferencesDataStore(name = "tama_listening_stats")
+private val Context.listeningStatsDataStore by preferencesDataStore(name = "tama_listening_stats", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 /**
  * Per-day listening aggregates that power the statistics page.

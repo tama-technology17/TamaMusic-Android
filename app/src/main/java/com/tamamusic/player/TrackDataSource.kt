@@ -89,22 +89,6 @@ internal class TrackDataSource(
             "open video=$video kind=${if (resolved is ResolvedStream.Sabr) "sabr" else "direct"} " +
                 "mime=${resolved.mimeType} length=${resolved.contentLengthBytes}",
         )
-        if (video) {
-            val isSabr = resolved is ResolvedStream.Sabr
-            VideoDiagnostics.recordOpen(
-                kind = when {
-                    resolved.counterpartVideoId != null && isSabr -> "mv-sabr"
-                    resolved.counterpartVideoId != null -> "mv-direct"
-                    isSabr -> "sabr"
-                    else -> "direct"
-                },
-                poTokenPresent = if (resolved is ResolvedStream.Sabr) {
-                    resolved.bootstrap.poToken != null
-                } else {
-                    null
-                },
-            )
-        }
 
         val source: DataSource = when (resolved) {
             is ResolvedStream.Direct -> {
@@ -156,6 +140,7 @@ internal class TrackDataSource(
                     video = video,
                     skipInitialization = sabrInitializationServed,
                     playbackPosition = playbackPosition,
+                    onProducerFailure = { streamProvider.invalidate(videoId, video) },
                 )
                 try {
                     bytesRemaining = sabrDataSource.open(dataSpec)

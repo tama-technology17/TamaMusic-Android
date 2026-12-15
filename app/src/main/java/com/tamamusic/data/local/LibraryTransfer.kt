@@ -114,9 +114,13 @@ class LibraryTransfer(
                 val uniqueName = PlaylistTransferCodec.uniquePlaylistName(
                     destination.name, existingNames,
                 )
-                libraryStore.createPlaylistWithTracks(uniqueName, enriched)
-                created = 1
-                importedCount = enriched.distinctBy { it.id }.size
+                val createdId = libraryStore.createPlaylistWithTracks(uniqueName, enriched)
+                if (createdId != null) {
+                    created = 1
+                    importedCount = enriched.distinctBy { it.id }.size
+                } else {
+                    importedCount = 0
+                }
             }
             is ImportDestination.ExistingPlaylist -> {
                 importedCount = if (destination.playlistId.isBlank()) {

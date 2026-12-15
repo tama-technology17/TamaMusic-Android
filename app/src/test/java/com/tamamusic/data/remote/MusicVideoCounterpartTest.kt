@@ -6,6 +6,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -43,18 +45,36 @@ class MusicVideoCounterpartTest {
     }
 
     @Test
-    fun reverseCounterpartMapsBackToPrimary() {
+    fun reverseCounterpartIsNotAccepted() {
+        // The requested id being the MV side needs no lookup: extracting it
+        // directly already yields the music video stream.
         val root = wrapperJson(
             primaryId = "song1",
             counterpartId = "mv1",
             segments = """{"primaryVideoStartTimeMilliseconds":0,"counterpartVideoStartTimeMilliseconds":2000,"durationMilliseconds":240000}""",
         )
 
-        val result = parseMusicVideoCounterpart(root, sourceVideoId = "mv1")
+        assertNull(parseMusicVideoCounterpart(root, sourceVideoId = "mv1"))
+    }
 
-        assertEquals("song1", result?.targetVideoId)
-        assertEquals(0L, result?.positionMap?.mapPosition(2000L))
-        assertEquals(10_000L, result?.positionMap?.mapPosition(12_000L))
+    @Test
+    fun counterpartTypeIsCaptured() {
+        val root = Json.parseToJsonElement(
+            """
+            {"contents":{"playlistPanelVideoWrapperRenderer":{
+              "primaryRenderer":{"playlistPanelVideoRenderer":{"videoId":"song1"}},
+              "counterpart":[{
+                "counterpartRenderer":{"playlistPanelVideoRenderer":{"videoId":"mv1"}},
+                "musicVideoType":"OMV"
+              }]
+            }}}
+            """.trimIndent(),
+        ).jsonObject
+
+        val result = parseMusicVideoCounterpart(root, sourceVideoId = "song1")
+
+        assertEquals("mv1", result?.targetVideoId)
+        assertEquals("OMV", result?.targetMusicVideoType)
     }
 
     @Test
@@ -70,8 +90,6 @@ class MusicVideoCounterpartTest {
 
         assertNull(parseMusicVideoCounterpart(root, sourceVideoId = "song1"))
     }
-
-    @Test
     fun positionMapHandlesGapsAndEnds() {
         val map = CounterpartPositionMap(
             listOf(
@@ -86,5 +104,29 @@ class MusicVideoCounterpartTest {
         assertEquals(35_000L, map.mapPosition(25_000L))
         // Past the end: clamp to the last segment end.
         assertEquals(40_000L, map.mapPosition(999_000L))
+    }
+
+    @Test
+    fun identityLikeDetectsOnlyZeroDeltaContiguousMaps() {
+        val identity = CounterpartPositionMap(
+            listOf(
+                CounterpartSegment(sourceStartMs = 0L, targetStartMs = 0L, durationMs = 10_000L),
+                CounterpartSegment(sourceStartMs = 10_000L, targetStartMs = 10_000L, durationMs = 5_000L),
+            ),
+        )
+        val shifted = CounterpartPositionMap(
+            listOf(CounterpartSegment(sourceStartMs = 0L, targetStartMs = 2_000L, durationMs = 240_000L)),
+        )
+        val gapped = CounterpartPositionMap(
+            listOf(
+                CounterpartSegment(sourceStartMs = 0L, targetStartMs = 0L, durationMs = 10_000L),
+                CounterpartSegment(sourceStartMs = 20_000L, targetStartMs = 20_000L, durationMs = 10_000L),
+            ),
+        )
+
+        assertTrue(identity.isIdentityLike())
+        assertFalse(shifted.isIdentityLike())
+        assertFalse(gapped.isIdentityLike())
+        assertFalse(CounterpartPositionMap(emptyList()).isIdentityLike())
     }
 }

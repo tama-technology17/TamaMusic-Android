@@ -214,6 +214,9 @@ class SettingsViewModel(
      * Runs import matching in the ViewModel scope so rotation cannot cancel
      * it mid-run; progress publishes into the transfer states above.
      */
+    @Volatile
+    private var importGeneration = 0
+
     fun startImportMatching(
         rows: List<com.tamamusic.data.local.ImportedRow>,
         libraryTracks: List<Track>,
@@ -221,6 +224,9 @@ class SettingsViewModel(
         emptyFileMessage: String,
     ) {
         importJobState.value?.cancel()
+        // Superseded jobs must not clobber the new run's state when their
+        // cancellation lands after the new job has started.
+        val generation = ++importGeneration
         importMatchingState.value = true
         importDoneState.value = 0
         importTotalState.value = rows.size
@@ -237,12 +243,16 @@ class SettingsViewModel(
                         importMatchingArtistState.value = progress.artist
                     }
                 }
+                if (generation != importGeneration) return@launch
                 importPreviewState.value = matched
                 importMatchingState.value = false
             } catch (cancelled: CancellationException) {
-                importMatchingState.value = false
+                if (generation == importGeneration) {
+                    importMatchingState.value = false
+                }
                 throw cancelled
             } catch (error: Throwable) {
+                if (generation != importGeneration) return@launch
                 importMatchingState.value = false
                 importPreviewState.value = emptyList()
                 importDoneState.value = 0

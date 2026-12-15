@@ -163,7 +163,9 @@ class SearchViewModel(
             if (_state.value.query.trim() == current) showCachedResults(current)
             when (val result = repository.searchSongs(current)) {
                 is AppResult.Success -> {
-                    preferencesStore?.addRecentSearch(current)
+                    if (_state.value.query.trim() == current) {
+                        preferencesStore?.addRecentSearch(current)
+                    }
                     _state.update {
                         if (it.query.trim() != current) {
                             it

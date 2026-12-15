@@ -82,7 +82,6 @@ data class PlayerUiState(
     val videoFirstFrameRendered: Boolean = false,
     val videoFallbackTrackId: String? = null,
     val videoNotice: String? = null,
-    val videoDebugInfo: String = "",
 )
 
 /**
@@ -746,7 +745,6 @@ class PlayerManager(
         if (track?.id != lastVideoTrackId) {
             val newTrackId = track?.id
             lastVideoTrackId = newTrackId
-            VideoDiagnostics.reset()
             videoWatchdogJob?.cancel()
             videoWatchdogJob = null
             _state.update {
@@ -791,14 +789,6 @@ class PlayerManager(
                     surfaceVideoSize.height.coerceAtLeast(0)
                 } else {
                     0
-                },
-                videoDebugInfo = if (videoModeOn()) {
-                    val w = if (videoTextureView != null) surfaceVideoSize.width.coerceAtLeast(0) else 0
-                    val h = if (videoTextureView != null) surfaceVideoSize.height.coerceAtLeast(0) else 0
-                    "${VideoDiagnostics.summary()} ${w}x$h " +
-                        "frame=${if (current.videoFirstFrameRendered) "ya" else "belum"}"
-                } else {
-                    ""
                 },
             )
         }

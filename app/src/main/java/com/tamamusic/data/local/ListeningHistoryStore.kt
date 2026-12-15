@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.ListeningEvent
 import kotlinx.coroutines.flow.Flow
@@ -12,7 +14,7 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.listeningDataStore by preferencesDataStore(name = "tama_listening_history")
+private val Context.listeningDataStore by preferencesDataStore(name = "tama_listening_history", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 /**
  * On-device listening history backed by DataStore Preferences. No account,

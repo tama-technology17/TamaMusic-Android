@@ -56,10 +56,12 @@ internal class SabrStreamDataSource(
     private val video: Boolean = false,
     private val skipInitialization: Boolean = false,
     private val playbackPosition: SabrPlaybackPosition? = null,
+    private val onProducerFailure: (() -> Unit)? = null,
 ) : DataSource {
 
     private var channel: Channel<ByteArray>? = null
     private var producer: Job? = null
+    private val failureNotified = java.util.concurrent.atomic.AtomicBoolean(false)
     private var producerScope: CoroutineScope? = null
     private var currentChunk: ByteArray? = null
     private var currentOffset = 0
@@ -157,7 +159,12 @@ internal class SabrStreamDataSource(
                 // Class name only, and no preserved cause: SABR failure
                 // messages can embed request data (signed endpoint URLs).
                 Log.w(VIDEO_LOG_TAG, "sabr producer failed video=$video error=${error::class.simpleName}")
-                VideoDiagnostics.recordProducerFailure(error::class.simpleName ?: "Throwable")
+                // Evict the cached bootstrap once: it may be rejected
+                // server-side well before its URL expiry, and every retry
+                // would otherwise rebuild from the same dead bootstrap.
+                if (failureNotified.compareAndSet(false, true)) {
+                    runCatching { onProducerFailure?.invoke() }
+                }
                 chunkChannel.close(IOException("Aliran SABR gagal."))
             }
         }

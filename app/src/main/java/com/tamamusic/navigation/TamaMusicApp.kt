@@ -569,8 +569,10 @@ fun TamaMusicApp(container: AppContainer) {
                 onCreate = { name ->
                     scope.launch {
                         val playlistId = container.libraryStore.createPlaylist(name)
-                        container.libraryStore.addToPlaylist(playlistId, track)
-                        playerManager.recordFeedback(track, SIGNAL_PLAYLIST_ADD)
+                        if (playlistId != null) {
+                            container.libraryStore.addToPlaylist(playlistId, track)
+                            playerManager.recordFeedback(track, SIGNAL_PLAYLIST_ADD)
+                        }
                         playlistTrack = null
                     }
                 },

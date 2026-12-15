@@ -662,22 +662,34 @@ object PlaylistTransferCodec {
 
     // Manual %XX decoding: URLDecoder would also turn '+' into a space, which
     // corrupts values containing a literal plus (encode escapes it as %2B).
+    // Literal runs are encoded whole so surrogate pairs (emoji) survive.
     private fun percentDecode(value: String): String {
         if (!value.contains('%')) return value
         val bytes = mutableListOf<Byte>()
+        var literalStart = 0
         var i = 0
+        fun flushLiteral(end: Int) {
+            if (end > literalStart) {
+                bytes += value.substring(literalStart, end).toByteArray(Charsets.UTF_8).toList()
+            }
+        }
         while (i < value.length) {
             val ch = value[i]
-            val hex = if (ch == '%' && i + 2 < value.length) value.substring(i + 1, i + 3) else null
-            val byteValue = hex?.toIntOrNull(16)
-            if (ch == '%' && byteValue != null) {
+            val byteValue = if (ch == '%' && i + 2 < value.length) {
+                value.substring(i + 1, i + 3).toIntOrNull(16)
+            } else {
+                null
+            }
+            if (byteValue != null) {
+                flushLiteral(i)
                 bytes += byteValue.toByte()
                 i += 3
+                literalStart = i
             } else {
-                bytes += ch.toString().toByteArray(Charsets.UTF_8).toList()
                 i++
             }
         }
+        flushLiteral(value.length)
         return runCatching { String(bytes.toByteArray(), Charsets.UTF_8) }.getOrDefault(value)
     }
 

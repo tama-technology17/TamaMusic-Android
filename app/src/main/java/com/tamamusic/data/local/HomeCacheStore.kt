@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.ChartRegion
 import com.tamamusic.domain.model.HomeSection
@@ -12,7 +14,7 @@ import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.homeCacheDataStore by preferencesDataStore(name = "tama_home_cache")
+private val Context.homeCacheDataStore by preferencesDataStore(name = "tama_home_cache", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 /**
  * Last successful Beranda payload, used only as an offline fallback so the

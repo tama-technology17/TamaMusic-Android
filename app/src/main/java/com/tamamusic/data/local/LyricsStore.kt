@@ -3,6 +3,8 @@ package com.tamamusic.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.domain.model.LyricsLine
@@ -25,7 +27,7 @@ import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-private val Context.lyricsDataStore by preferencesDataStore(name = "tama_lyrics")
+private val Context.lyricsDataStore by preferencesDataStore(name = "tama_lyrics", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 enum class LyricsMode {
     AUTO,
@@ -276,7 +278,11 @@ class LyricsStore internal constructor(
 
     suspend fun setTrackOverride(trackId: String, providerId: String) {
         updatePreferences { preferences ->
-            preferences.copy(perTrackOverrides = preferences.perTrackOverrides + (trackId to providerId))
+            // Remove-then-add: refreshing an existing key moves it to the
+            // newest end so the per-track cap trims stale entries, not this one.
+            preferences.copy(
+                perTrackOverrides = (preferences.perTrackOverrides - trackId) + (trackId to providerId),
+            )
         }
     }
 
@@ -300,7 +306,9 @@ class LyricsStore internal constructor(
         updatePreferences { preferences ->
             val current = preferences.perTrackOffsetsMs[trackId] ?: 0L
             val next = (current + deltaMs).coerceIn(-5_000L, 5_000L)
-            preferences.copy(perTrackOffsetsMs = preferences.perTrackOffsetsMs + (trackId to next))
+            preferences.copy(
+                perTrackOffsetsMs = (preferences.perTrackOffsetsMs - trackId) + (trackId to next),
+            )
         }
     }
 

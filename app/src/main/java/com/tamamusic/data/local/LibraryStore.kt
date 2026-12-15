@@ -5,6 +5,7 @@ import androidx.datastore.core.CorruptionException
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.Track
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-private val Context.libraryDataStore by preferencesDataStore(name = "tama_library")
+private val Context.libraryDataStore by preferencesDataStore(name = "tama_library", corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() })
 
 data class UserPlaylist(
     val id: String,
@@ -67,9 +68,10 @@ class LibraryStore(context: Context) {
         return nowFavorite
     }
 
-    suspend fun createPlaylist(name: String): String {
+    suspend fun createPlaylist(name: String): String? {
         val playlistId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        var created = false
         dataStore.edit { preferences ->
             val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val playlist = UserPlaylist(
@@ -80,8 +82,9 @@ class LibraryStore(context: Context) {
                 tracks = emptyList(),
             )
             preferences[LIBRARY_KEY] = encode(current.copy(playlists = current.playlists + playlist))
+            created = true
         }
-        return playlistId
+        return if (created) playlistId else null
     }
 
     suspend fun renamePlaylist(playlistId: String, name: String) {
@@ -162,10 +165,11 @@ class LibraryStore(context: Context) {
     }
 
     /** Creates a playlist with [tracks] in a single edit (import path). */
-    suspend fun createPlaylistWithTracks(name: String, tracks: List<Track>): String {
+    suspend fun createPlaylistWithTracks(name: String, tracks: List<Track>): String? {
         val playlistId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val deduped = tracks.distinctBy { it.id }
+        var created = false
         dataStore.edit { preferences ->
             val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val playlist = UserPlaylist(
@@ -176,8 +180,9 @@ class LibraryStore(context: Context) {
                 tracks = deduped,
             )
             preferences[LIBRARY_KEY] = encode(current.copy(playlists = current.playlists + playlist))
+            created = true
         }
-        return playlistId
+        return if (created) playlistId else null
     }
 
     /** Adds every not-yet-present track in one edit; returns how many were added. */

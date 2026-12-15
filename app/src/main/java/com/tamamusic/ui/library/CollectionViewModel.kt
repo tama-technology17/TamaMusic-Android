@@ -11,6 +11,7 @@ import com.tamamusic.domain.model.ListeningEvent
 import com.tamamusic.domain.model.SIGNAL_PLAY
 import com.tamamusic.domain.model.Track
 import com.tamamusic.player.PlayerManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -160,9 +161,19 @@ class CollectionViewModel(
     fun commitReorder() {
         val playlistKind = kind as? CollectionKind.Playlist ?: return
         val local = localOrder.value ?: return
-        localOrder.value = null
         viewModelScope.launch {
             store.reorderPlaylist(playlistKind.playlistId, local.map { it.id })
+            // Keep showing the optimistic order until the store emission
+            // catches up; clearing immediately snaps the list back to the
+            // pre-drag order and then jumps again when the write lands.
+            var attempts = 0
+            while (attempts < 20 && storedTracks.value.map { it.id } != local.map { it.id }) {
+                delay(100L)
+                attempts++
+            }
+            if (localOrder.value === local) {
+                localOrder.value = null
+            }
         }
     }
 

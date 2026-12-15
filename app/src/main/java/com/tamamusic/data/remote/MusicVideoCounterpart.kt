@@ -12,6 +12,7 @@ import kotlinx.serialization.json.contentOrNull
 internal data class MusicVideoCounterpart(
     val targetVideoId: String,
     val positionMap: CounterpartPositionMap?,
+    val targetMusicVideoType: String? = null,
 )
 
 /**
@@ -33,14 +34,22 @@ internal fun parseMusicVideoCounterpart(
             val counterpart = entry as? JsonObject ?: continue
             val counterpartHolder = counterpart["counterpartRenderer"] as? JsonObject ?: continue
             val counterpartId = counterpartHolder.panelVideoId() ?: continue
-            val forward = sourceVideoId == primaryId
-            if (!forward && sourceVideoId != counterpartId) continue
-            val targetId = if (forward) counterpartId else primaryId
+            // Forward only: the source song is the primary panel item and the
+            // counterpart is its music video. The reverse direction (the
+            // requested id is itself the MV) needs no lookup — extracting the
+            // requested id already yields the MV stream.
+            if (sourceVideoId != primaryId) continue
+            val targetId = counterpartId
             if (targetId == sourceVideoId) continue
-            val segments = counterpart.parseSegments(forward)
+            val segments = counterpart.parseSegments(forward = true)
+            // A present-but-unparseable segment map means the edits differ in
+            // a way we cannot honor; skip this entry instead of assuming
+            // identity timing.
+            if (counterpart["segmentMap"] != null && segments.isEmpty()) continue
             return MusicVideoCounterpart(
                 targetVideoId = targetId,
                 positionMap = segments.takeIf { it.isNotEmpty() }?.let(::CounterpartPositionMap),
+                targetMusicVideoType = counterpart.findMusicVideoType(),
             )
         }
     }
@@ -80,9 +89,11 @@ data class VideoSearchCandidate(
 )
 
 /**
- * Heuristic counterpart pick (Metrolist's secondary strategy): score search
- * results against the song's own metadata and return the best video id, or
- * null when nothing is convincing enough (score below [MIN_CANDIDATE_SCORE]).
+ * Strict counterpart acceptance for the heuristic path. Only two tiers are
+ * ever picked, and only with title+artist match and a duration within
+ * [MAX_DURATION_DIFF_SECONDS] of the song: an official music video (OMV)
+ * first, then a lyric video. Anything else returns null so the caller falls
+ * back to the song's own stream instead of playing an unrelated video.
  */
 internal fun selectMusicVideoCandidate(
     candidates: List<VideoSearchCandidate>,
@@ -98,38 +109,73 @@ internal fun selectMusicVideoCandidate(
     val songArtist = normalize(artist)
     if (songTitle.isEmpty()) return null
 
-    fun score(candidate: VideoSearchCandidate): Int {
-        var score = 0
+    fun titleMatches(candidate: VideoSearchCandidate): Boolean {
         val candidateTitle = normalize(candidate.title)
-        if (candidateTitle.contains(songTitle) || songTitle.contains(candidateTitle)) score += 2
-        if (songArtist.isNotEmpty() && candidate.artists.any { artistRef ->
-            val normalized = normalize(artistRef)
-            normalized == songArtist || normalized.contains(songArtist) || songArtist.contains(normalized)
-        }) {
-            score += 2
-        }
-        val type = candidate.musicVideoType?.uppercase()
-        if (type != null && type != "ATV" && !type.contains("SONG")) score += 2
-        val candidateDuration = candidate.durationSeconds?.toLong()
-        if (candidateDuration != null && durationSeconds != null) {
-            val diff = kotlin.math.abs(candidateDuration - durationSeconds)
-            if (diff > 15L) return -1
-            if (diff <= 5L) score += 2
-        }
-        if (candidateTitle.contains("official") && candidateTitle.contains("video")) score += 1
-        return score
+        return candidateTitle.isNotEmpty() &&
+            (candidateTitle.contains(songTitle) || songTitle.contains(candidateTitle))
     }
 
-    return candidates
-        .filter { it.videoId != sourceVideoId }
-        .map { it to score(it) }
-        .filter { (_, candidateScore) -> candidateScore >= MIN_CANDIDATE_SCORE }
-        .maxByOrNull { (_, candidateScore) -> candidateScore }
-        ?.first
-        ?.videoId
+    fun artistMatches(candidate: VideoSearchCandidate): Boolean {
+        if (songArtist.isEmpty()) return true
+        return candidate.artists.any { artistRef ->
+            val normalized = normalize(artistRef)
+            normalized.isNotEmpty() &&
+                (normalized == songArtist || normalized.contains(songArtist) || songArtist.contains(normalized))
+        }
+    }
+
+    fun durationMatches(candidate: VideoSearchCandidate): Boolean {
+        val candidateDuration = candidate.durationSeconds?.toLong() ?: return false
+        val songDuration = durationSeconds ?: return false
+        return kotlin.math.abs(candidateDuration - songDuration) <= MAX_DURATION_DIFF_SECONDS
+    }
+
+    fun isOfficial(candidate: VideoSearchCandidate): Boolean {
+        val type = candidate.musicVideoType?.uppercase() ?: return false
+        return type.contains("OMV") || type.contains("OFFICIAL")
+    }
+
+    fun isLyric(candidate: VideoSearchCandidate): Boolean =
+        normalize(candidate.title).contains("lyric")
+
+    val eligible = candidates.filter { candidate ->
+        candidate.videoId != sourceVideoId && titleMatches(candidate) &&
+            artistMatches(candidate) && durationMatches(candidate)
+    }
+    return eligible.firstOrNull { isOfficial(it) }?.videoId
+        ?: eligible.firstOrNull { isLyric(it) }?.videoId
 }
 
-private const val MIN_CANDIDATE_SCORE = 3
+private const val MAX_DURATION_DIFF_SECONDS = 3L
+
+/**
+ * Whether a raw musicVideoType denotes an actual video rendition (as opposed
+ * to an audio-track or podcast entry). Null (unknown) is trusted: the /next
+ * counterpart linkage itself is YouTube's own song↔video pairing.
+ */
+internal fun isVideoMusicVideoType(raw: String?): Boolean {
+    if (raw == null) return true
+    val type = raw.uppercase()
+    return when {
+        type.contains("PODCAST") -> false
+        type.contains("OMV") || type.contains("OFFICIAL") -> true
+        type.contains("UGC") || type.contains("LIVE") -> true
+        type.contains("VIDEO") -> true
+        else -> false
+    }
+}
+
+private fun JsonObject.findMusicVideoType(): String? = findStringValue(this, "musicVideoType")
+
+private fun findStringValue(element: JsonElement, key: String): String? =
+    when (element) {
+        is JsonObject ->
+            (element[key] as? JsonPrimitive)?.contentOrNull
+                ?: element.values.firstNotNullOfOrNull { findStringValue(it, key) }
+
+        is JsonArray -> element.firstNotNullOfOrNull { findStringValue(it, key) }
+        else -> null
+    }
 
 private fun JsonElement.findObjects(key: String): Sequence<JsonObject> =
     sequence {

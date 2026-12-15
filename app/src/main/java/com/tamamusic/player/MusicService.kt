@@ -100,7 +100,6 @@ class MusicService : MediaSessionService() {
                         VIDEO_LOG_TAG,
                         "service player error code=${error.errorCode} type=${error::class.simpleName}",
                     )
-                    VideoDiagnostics.recordPlayerError(error.errorCode)
                 }
             },
         )
@@ -118,7 +117,6 @@ class MusicService : MediaSessionService() {
                             VIDEO_LOG_TAG,
                             "load error dataType=${mediaLoadData.dataType} error=${error::class.simpleName}",
                         )
-                        VideoDiagnostics.recordLoadError(error::class.simpleName ?: "IOException")
                     }
                 }
             },

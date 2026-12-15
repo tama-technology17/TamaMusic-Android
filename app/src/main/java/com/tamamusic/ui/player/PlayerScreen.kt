@@ -331,15 +331,6 @@ fun PlayerScreen(
 
                         else -> Unit
                     }
-                    if (state.videoModeEnabled && state.videoDebugInfo.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = state.videoDebugInfo,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Muted.copy(alpha = 0.65f),
-                            maxLines = 2,
-                        )
-                    }
                     Spacer(Modifier.height(30.dp))
                     Text(
                         text = (
