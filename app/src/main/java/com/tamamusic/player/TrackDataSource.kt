@@ -49,6 +49,11 @@ internal class TrackDataSource(
     private var openedUri: Uri? = null
     private var bytesRemaining = C.LENGTH_UNSET.toLong()
 
+    // One TrackDataSource serves one period (one track): after the first SABR
+    // open its extractor has parsed the initialization segment, so seek
+    // re-opens on this same instance must not serve it again mid-stream.
+    private var sabrInitializationServed = false
+
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         val video = dataSpec.uri.scheme == VIDEO_SCHEME
@@ -124,9 +129,11 @@ internal class TrackDataSource(
                     stream = resolved,
                     uri = dataSpec.uri,
                     video = video,
+                    skipInitialization = sabrInitializationServed,
                 )
                 try {
                     bytesRemaining = sabrDataSource.open(dataSpec)
+                    sabrInitializationServed = true
                 } catch (error: Throwable) {
                     sabrDataSource.close()
                     throw PlaybackIOException(error.toUserMessage(), error)
