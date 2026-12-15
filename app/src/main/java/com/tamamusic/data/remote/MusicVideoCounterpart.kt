@@ -26,6 +26,7 @@ internal fun parseMusicVideoCounterpart(
     root: JsonObject,
     sourceVideoId: String,
 ): MusicVideoCounterpart? {
+    val found = mutableListOf<MusicVideoCounterpart>()
     for (wrapper in root.findObjects("playlistPanelVideoWrapperRenderer")) {
         val primaryHolder = wrapper["primaryRenderer"] as? JsonObject ?: continue
         val primaryId = primaryHolder.panelVideoId() ?: continue
@@ -36,24 +37,31 @@ internal fun parseMusicVideoCounterpart(
             val counterpartId = counterpartHolder.panelVideoId() ?: continue
             // Forward only: the source song is the primary panel item and the
             // counterpart is its music video. The reverse direction (the
-            // requested id is itself the MV) needs no lookup — extracting the
+            // requested id is itself the MV) needs no lookup -- extracting the
             // requested id already yields the MV stream.
             if (sourceVideoId != primaryId) continue
-            val targetId = counterpartId
-            if (targetId == sourceVideoId) continue
+            if (counterpartId == sourceVideoId) continue
+            val type = counterpart.findMusicVideoType()
+            if (!isVideoMusicVideoType(type)) continue
             val segments = counterpart.parseSegments(forward = true)
             // A present-but-unparseable segment map means the edits differ in
             // a way we cannot honor; skip this entry instead of assuming
             // identity timing.
             if (counterpart["segmentMap"] != null && segments.isEmpty()) continue
-            return MusicVideoCounterpart(
-                targetVideoId = targetId,
+            found += MusicVideoCounterpart(
+                targetVideoId = counterpartId,
                 positionMap = segments.takeIf { it.isNotEmpty() }?.let(::CounterpartPositionMap),
-                targetMusicVideoType = counterpart.findMusicVideoType(),
+                targetMusicVideoType = type,
             )
         }
     }
-    return null
+    // Prefer an explicitly official rendition when the panel lists several.
+    return found.firstOrNull { isOfficialType(it.targetMusicVideoType) } ?: found.firstOrNull()
+}
+
+private fun isOfficialType(raw: String?): Boolean {
+    val type = raw?.uppercase() ?: return false
+    return type.contains("OMV") || type.contains("OFFICIAL")
 }
 
 private fun JsonObject.panelVideoId(): String? =
@@ -71,7 +79,7 @@ private fun JsonObject.parseSegments(forward: Boolean): List<CounterpartSegment>
             val segment = element as? JsonObject ?: return@mapNotNull null
             val primary = segment["primaryVideoStartTimeMilliseconds"]?.longOrNullValue() ?: return@mapNotNull null
             val counterpart = segment["counterpartVideoStartTimeMilliseconds"]?.longOrNullValue() ?: return@mapNotNull null
-            val duration = segment["durationMilliseconds"]?.longOrNullValue()?.takeIf { it >= 0L } ?: return@mapNotNull null
+            val duration = segment["durationMilliseconds"]?.longOrNullValue()?.takeIf { it > 0L } ?: return@mapNotNull null
             CounterpartSegment(
                 sourceStartMs = if (forward) primary else counterpart,
                 targetStartMs = if (forward) counterpart else primary,
@@ -89,11 +97,15 @@ data class VideoSearchCandidate(
 )
 
 /**
- * Strict counterpart acceptance for the heuristic path. Only two tiers are
- * ever picked, and only with title+artist match and a duration within
- * [MAX_DURATION_DIFF_SECONDS] of the song: an official music video (OMV)
- * first, then a lyric video. Anything else returns null so the caller falls
- * back to the song's own stream instead of playing an unrelated video.
+ * Heuristic counterpart pick, aligned with Metrolist's matcher semantics:
+ * title must match (exact/contained/fuzzy), artist must match, known
+ * non-official variants (karaoke/cover/live/sped-up/...) are disqualified,
+ * and only two tiers are ever accepted -- an official music video (OMV)
+ * first, then a lyric video. Duration is a compatibility check (unknown on
+ * either side is neutral; both known must be within MAX_DURATION_DIFF_SECONDS),
+ * never a requirement for metadata fields search results may not carry.
+ * Anything else returns null so the caller falls back to the song's own
+ * stream instead of playing an unrelated video.
  */
 internal fun selectMusicVideoCandidate(
     candidates: List<VideoSearchCandidate>,
@@ -101,33 +113,53 @@ internal fun selectMusicVideoCandidate(
     title: String,
     artist: String,
     durationSeconds: Long?,
-): String? {
+): String? = selectMusicVideoCandidates(candidates, sourceVideoId, title, artist, durationSeconds)
+    .firstOrNull()
+
+/** All acceptable heuristic picks, official tier first (search order preserved). */
+internal fun selectMusicVideoCandidates(
+    candidates: List<VideoSearchCandidate>,
+    sourceVideoId: String,
+    title: String,
+    artist: String,
+    durationSeconds: Long?,
+): List<String> {
     fun normalize(value: String): String =
         value.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
     val songTitle = normalize(title)
     val songArtist = normalize(artist)
-    if (songTitle.isEmpty()) return null
+    if (songTitle.isEmpty()) return emptyList()
 
     fun titleMatches(candidate: VideoSearchCandidate): Boolean {
         val candidateTitle = normalize(candidate.title)
-        return candidateTitle.isNotEmpty() &&
-            (candidateTitle.contains(songTitle) || songTitle.contains(candidateTitle))
+        if (candidateTitle.isEmpty()) return false
+        if (candidateTitle.contains(songTitle)) return true
+        if (candidateTitle.length >= 3 && songTitle.contains(candidateTitle)) return true
+        return levenshteinSimilarity(candidateTitle, songTitle) >= 0.80
     }
 
     fun artistMatches(candidate: VideoSearchCandidate): Boolean {
         if (songArtist.isEmpty()) return true
-        return candidate.artists.any { artistRef ->
+        val artistInList = candidate.artists.any { artistRef ->
             val normalized = normalize(artistRef)
             normalized.isNotEmpty() &&
                 (normalized == songArtist || normalized.contains(songArtist) || songArtist.contains(normalized))
         }
+        return artistInList || normalize(candidate.title).contains(songArtist)
     }
 
-    fun durationMatches(candidate: VideoSearchCandidate): Boolean {
-        val candidateDuration = candidate.durationSeconds?.toLong() ?: return false
-        val songDuration = durationSeconds ?: return false
+    fun durationCompatible(candidate: VideoSearchCandidate): Boolean {
+        val candidateDuration = candidate.durationSeconds?.toLong() ?: return true
+        val songDuration = durationSeconds ?: return true
         return kotlin.math.abs(candidateDuration - songDuration) <= MAX_DURATION_DIFF_SECONDS
+    }
+
+    fun isDisqualified(candidate: VideoSearchCandidate): Boolean {
+        val candidateTitle = normalize(candidate.title)
+        return DISQUALIFYING_VARIANTS.any { variant ->
+            variant in candidateTitle && variant !in songTitle
+        }
     }
 
     fun isOfficial(candidate: VideoSearchCandidate): Boolean {
@@ -140,18 +172,54 @@ internal fun selectMusicVideoCandidate(
 
     val eligible = candidates.filter { candidate ->
         candidate.videoId != sourceVideoId && titleMatches(candidate) &&
-            artistMatches(candidate) && durationMatches(candidate)
+            artistMatches(candidate) && durationCompatible(candidate) && !isDisqualified(candidate)
     }
-    return eligible.firstOrNull { isOfficial(it) }?.videoId
-        ?: eligible.firstOrNull { isLyric(it) }?.videoId
+    val official = eligible.filter { isOfficial(it) }
+    val lyric = eligible.filter { !isOfficial(it) && isLyric(it) }
+    return (official + lyric).map { it.videoId }
 }
 
-private const val MAX_DURATION_DIFF_SECONDS = 3L
+private const val MAX_DURATION_DIFF_SECONDS = 30L
+
+private val DISQUALIFYING_VARIANTS = listOf(
+    "karaoke",
+    "cover",
+    "sped up",
+    "slowed",
+    "reverb",
+    "instrumental",
+    "bass boosted",
+    "not official",
+    "fan made",
+    "live",
+)
+
+private fun levenshteinSimilarity(s1: String, s2: String): Double {
+    if (s1 == s2) return 1.0
+    val maxLen = maxOf(s1.length, s2.length)
+    if (maxLen == 0) return 1.0
+    var previous = IntRange(0, s2.length).map { it }.toIntArray()
+    var current = IntArray(s2.length + 1)
+    for (i in 1..s1.length) {
+        current[0] = i
+        for (j in 1..s2.length) {
+            val cost = if (s1[i - 1] == s2[j - 1]) 0 else 1
+            current[j] = minOf(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+        }
+        val swap = previous
+        previous = current
+        current = swap
+    }
+    val distance = previous[s2.length]
+    return 1.0 - distance.toDouble() / maxLen.toDouble()
+}
 
 /**
  * Whether a raw musicVideoType denotes an actual video rendition (as opposed
- * to an audio-track or podcast entry). Null (unknown) is trusted: the /next
- * counterpart linkage itself is YouTube's own song↔video pairing.
+ * to an audio-track or podcast entry). Null/unknown is trusted: the /next
+ * counterpart linkage itself is YouTube's own song/video pairing. Only
+ * confidently non-video types (podcast, audio-track) are rejected -- note
+ * "MUSIC_VIDEO_TYPE_ATV" contains "VIDEO", so ATV is checked first.
  */
 internal fun isVideoMusicVideoType(raw: String?): Boolean {
     if (raw == null) return true
@@ -159,9 +227,10 @@ internal fun isVideoMusicVideoType(raw: String?): Boolean {
     return when {
         type.contains("PODCAST") -> false
         type.contains("OMV") || type.contains("OFFICIAL") -> true
+        type.contains("ATV") || type.contains("AUDIO_TRACK") -> false
         type.contains("UGC") || type.contains("LIVE") -> true
         type.contains("VIDEO") -> true
-        else -> false
+        else -> true
     }
 }
 

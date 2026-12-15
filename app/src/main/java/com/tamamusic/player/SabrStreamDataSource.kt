@@ -98,10 +98,11 @@ internal class SabrStreamDataSource(
                 // A re-open at offset 0 always serves the init chunk (fresh
                 // extractor state); a seek re-open skips it and prerolls.
                 val effectiveSkipInit = skipInitialization && startBytePosition > 0L
-                // Counterpart streams live on the music video's timeline:
-                // map song positions into it before preroll/fetching.
-                val mappedStartMs = stream.positionMap?.mapPosition(startTimeMs) ?: startTimeMs
-                val producerStartMs = producerStartTimeMs(mappedStartMs, effectiveSkipInit)
+                // startTimeMs is already in the MV stream's own timeline
+                // (derived from its byte position), so the song->MV position
+                // map must NOT be applied to it again. The map only converts
+                // the live player position (song timeline) for the supplier.
+                val producerStartMs = producerStartTimeMs(startTimeMs, effectiveSkipInit)
                 loggedFirstChunk = false
                 Log.d(
                     VIDEO_LOG_TAG,
@@ -159,6 +160,7 @@ internal class SabrStreamDataSource(
                 // Class name only, and no preserved cause: SABR failure
                 // messages can embed request data (signed endpoint URLs).
                 Log.w(VIDEO_LOG_TAG, "sabr producer failed video=$video error=${error::class.simpleName}")
+                VideoDiagnostics.recordProducerFailure(error::class.simpleName ?: "Throwable")
                 // Evict the cached bootstrap once: it may be rejected
                 // server-side well before its URL expiry, and every retry
                 // would otherwise rebuild from the same dead bootstrap.

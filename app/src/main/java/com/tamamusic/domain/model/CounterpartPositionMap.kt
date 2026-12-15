@@ -36,6 +36,10 @@ data class CounterpartPositionMap(
 
     fun mapPosition(positionMs: Long): Long = mappedPosition(positionMs) ?: positionMs.coerceAtLeast(0L)
 
+    private companion object {
+        const val COVERAGE_END_TOLERANCE_MS = 30_000L
+    }
+
     /**
      * True when this map is effectively the identity over its coverage:
      * segments start at 0, are contiguous, and every source start equals its
@@ -44,6 +48,20 @@ data class CounterpartPositionMap(
      * streams cannot be mapped at all), so callers must reject them rather
      * than play a drifted video.
      */
+    /**
+     * True when segments span from 0 to at least [songDurationMs] (with a
+     * small end tolerance). Partial maps clamp the SABR supplier at their
+     * coverage edge and stall fetching, so they must not be accepted.
+     */
+    fun coversFromStart(songDurationMs: Long?): Boolean {
+        if (segments.isEmpty()) return false
+        val sorted = segments.sortedBy { it.sourceStartMs }
+        if (sorted.first().sourceStartMs != 0L) return false
+        if (songDurationMs == null) return true
+        val coveredTo = sorted.last().sourceStartMs + sorted.last().durationMs
+        return coveredTo >= songDurationMs - COVERAGE_END_TOLERANCE_MS
+    }
+
     fun isIdentityLike(): Boolean {
         if (segments.isEmpty()) return false
         var expectedStart = 0L

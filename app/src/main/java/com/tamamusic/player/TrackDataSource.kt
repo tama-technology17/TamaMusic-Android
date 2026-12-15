@@ -90,6 +90,24 @@ internal class TrackDataSource(
                 "mime=${resolved.mimeType} length=${resolved.contentLengthBytes}",
         )
 
+        if (video) {
+            val isSabr = resolved is ResolvedStream.Sabr
+            VideoDiagnostics.recordOpen(
+                videoId = videoId,
+                kind = when {
+                    resolved.counterpartVideoId != null && isSabr -> "mv-sabr"
+                    resolved.counterpartVideoId != null -> "mv-direct"
+                    isSabr -> "sabr"
+                    else -> "direct"
+                },
+                poTokenPresent = if (resolved is ResolvedStream.Sabr) {
+                    resolved.bootstrap.poToken != null
+                } else {
+                    null
+                },
+            )
+        }
+
         val source: DataSource = when (resolved) {
             is ResolvedStream.Direct -> {
                 val httpFactory = DefaultHttpDataSource.Factory()
@@ -127,6 +145,7 @@ internal class TrackDataSource(
                     bytesRemaining = cachingSource.open(directSpec)
                 } catch (error: Throwable) {
                     cachingSource.close()
+                    streamProvider.invalidate(videoId, video)
                     throw PlaybackIOException(error.toUserMessage())
                 }
                 cachingSource

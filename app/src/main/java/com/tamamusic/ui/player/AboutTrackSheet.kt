@@ -41,6 +41,7 @@ import com.tamamusic.di.AppContainer
 import com.tamamusic.domain.model.AppResult
 import com.tamamusic.domain.model.Track
 import com.tamamusic.domain.model.versionLabel
+import com.tamamusic.player.VideoDiagnostics
 import com.tamamusic.ui.components.GlassPanel
 import com.tamamusic.ui.components.SectionEyebrow
 import com.tamamusic.ui.components.TrackArtwork
@@ -234,6 +235,16 @@ fun AboutTrackSheet(
                         body = text,
                     )
                 }
+            }
+            // Video diagnostics live here (not on the player face) so a
+            // screenshot can prove which counterpart path was taken.
+            val videoDiag = VideoDiagnostics.summaryFor(track.id)
+            if (videoDiag.isNotBlank()) {
+                Text(
+                    text = "Debug video: $videoDiag",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Muted.copy(alpha = 0.65f),
+                )
             }
             Spacer(Modifier.height(2.dp))
         }

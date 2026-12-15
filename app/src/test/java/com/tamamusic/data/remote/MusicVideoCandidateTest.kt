@@ -113,6 +113,41 @@ class MusicVideoCandidateTest {
     }
 
     @Test
+    fun officialVideoWithUnknownDurationIsAccepted() {
+        val candidates = listOf(
+            candidate("mv1", "drivers license (Official Music Video)", durationSeconds = null, musicVideoType = "OMV"),
+        )
+
+        assertEquals(
+            "mv1",
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
+    fun karaokeVariantIsDisqualified() {
+        val candidates = listOf(
+            candidate("k1", "drivers license (Official Karaoke Video)", durationSeconds = 242, musicVideoType = "OMV"),
+        )
+
+        assertNull(
+            selectMusicVideoCandidate(
+                candidates = candidates,
+                sourceVideoId = "song1",
+                title = "drivers license",
+                artist = "Olivia Rodrigo",
+                durationSeconds = 242L,
+            ),
+        )
+    }
+
+    @Test
     fun weakMatchesAreRejected() {
         val candidates = listOf(
             candidate("x1", "unrelated karaoke version", artists = listOf("Someone Else"), durationSeconds = 300),

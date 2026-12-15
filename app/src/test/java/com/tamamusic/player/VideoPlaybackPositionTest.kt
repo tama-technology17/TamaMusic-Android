@@ -19,6 +19,40 @@ class VideoPlaybackPositionTest {
     }
 
     @Test
+    fun diagnosticsSummaryShowsKindTokenAndErrors() {
+        assertEquals(
+            "sumber=sabr token=ada mv=- type=- map=- durDiff=- playerErr=- loadErr=- prodErr=- mvFail=-",
+            buildVideoDiagnosticsSummary(
+                kind = "sabr",
+                poTokenPresent = true,
+                counterpartState = null,
+                targetType = null,
+                mapKind = null,
+                durationDiffMs = null,
+                playerErrorCode = null,
+                loadErrorClass = null,
+                producerFailureClass = null,
+                musicVideoFailureClass = null,
+            ),
+        )
+        assertEquals(
+            "sumber=mv-sabr token=tidak mv=http:403 type=OMV map=identity durDiff=1s playerErr=2002 loadErr=IOException prodErr=SabrProtocolException mvFail=StreamPlaybackException",
+            buildVideoDiagnosticsSummary(
+                kind = "mv-sabr",
+                poTokenPresent = false,
+                counterpartState = "http:403",
+                targetType = "OMV",
+                mapKind = "identity",
+                durationDiffMs = 1500L,
+                playerErrorCode = 2002,
+                loadErrorClass = "IOException",
+                producerFailureClass = "SabrProtocolException",
+                musicVideoFailureClass = "StreamPlaybackException",
+            ),
+        )
+    }
+
+    @Test
     fun holderCoercesNegativePositionsToZero() {
         val holder = SabrPlaybackPosition()
 
