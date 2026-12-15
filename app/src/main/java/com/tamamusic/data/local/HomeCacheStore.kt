@@ -23,7 +23,7 @@ class HomeCacheStore(context: Context) {
     private val dataStore = context.applicationContext.homeCacheDataStore
 
     suspend fun load(): List<HomeSection> {
-        val raw = dataStore.data.first()[CACHE_KEY].orEmpty()
+        val raw = dataStore.data.orEmptyOnCorruption().first()[CACHE_KEY].orEmpty()
         if (raw.isBlank()) return emptyList()
         return try {
             val array = JSONArray(raw)
@@ -87,7 +87,7 @@ class HomeCacheStore(context: Context) {
         }
     }
 
-    suspend fun savedAtMs(): Long = dataStore.data.first()[SAVED_AT_KEY] ?: 0L
+    suspend fun savedAtMs(): Long = dataStore.data.orEmptyOnCorruption().first()[SAVED_AT_KEY] ?: 0L
 
     suspend fun clear() {
         dataStore.edit { preferences ->

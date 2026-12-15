@@ -82,6 +82,7 @@ data class PlayerUiState(
     val videoFirstFrameRendered: Boolean = false,
     val videoFallbackTrackId: String? = null,
     val videoNotice: String? = null,
+    val videoDebugInfo: String = "",
 )
 
 /**
@@ -257,6 +258,9 @@ class PlayerManager(
 
         queue = newQueue
         currentSourceTag = sourceTag
+        // A fresh play is a fresh video attempt even for the same track id:
+        // clear any sticky fallback so the surface can come back.
+        lastVideoTrackId = null
         cacheTracks(newQueue)
         prefetchAround(newQueue, newIndex)
 
@@ -270,6 +274,9 @@ class PlayerManager(
                     errorMessage = null,
                     queue = newQueue,
                     currentIndex = newIndex,
+                    videoFirstFrameRendered = false,
+                    videoNotice = null,
+                    videoFallbackTrackId = null,
                 )
             }
             return
@@ -295,6 +302,8 @@ class PlayerManager(
                 videoWidth = 0,
                 videoHeight = 0,
                 videoFirstFrameRendered = false,
+                videoNotice = null,
+                videoFallbackTrackId = null,
             )
         }
     }
@@ -380,7 +389,9 @@ class PlayerManager(
     fun playNext(track: Track) {
         val existingIndex = queue.indexOfFirst { it.id == track.id }
         if (existingIndex >= 0 && controller != null) {
-            seekToIndex(existingIndex)
+            // "Play next" for the track already playing must be a no-op, not
+            // a restart of the current song.
+            if (existingIndex != controller?.currentMediaItemIndex) seekToIndex(existingIndex)
             return
         }
         val withoutTrack = queue.filterNot { it.id == track.id }
@@ -404,6 +415,12 @@ class PlayerManager(
 
     fun clearQueue() {
         finalizeTrackedSession(completed = false)
+        // A not-yet-connected play must not resurrect a cleared queue when
+        // the connection completes.
+        pendingPlay = null
+        queueSyncJob?.cancel()
+        queueSyncJob = null
+        lastVideoTrackId = null
         val activeController = controller
         queue = emptyList()
         if (activeController != null) {
@@ -535,34 +552,52 @@ class PlayerManager(
     /**
      * If the first frame never arrives while playing, stop wasting bandwidth
      * on a video nobody can see and fall back to audio-only for this track.
+     * Only playing time counts toward the timeout: pausing neither burns the
+     * budget nor triggers an instant fallback on resume, and a transient
+     * null current track (e.g. during reconnect) does not kill the watchdog.
      */
     private fun startVideoWatchdog(trackId: String) {
         videoWatchdogJob?.cancel()
         videoWatchdogJob = scope.launch {
-            var waitedMs = 0L
-            while (isActive && waitedMs < VIDEO_WATCHDOG_MAX_MS) {
+            var playingWaitedMs = 0L
+            while (isActive) {
                 delay(VIDEO_WATCHDOG_POLL_MS)
-                waitedMs += VIDEO_WATCHDOG_POLL_MS
                 val snapshot = _state.value
                 if (!snapshot.videoModeEnabled || videoTextureView == null ||
-                    snapshot.videoFirstFrameRendered || snapshot.videoNotice != null ||
-                    snapshot.currentTrack?.id != trackId
+                    snapshot.videoFirstFrameRendered || snapshot.videoNotice != null
                 ) {
                     return@launch
                 }
-                if (waitedMs >= VIDEO_FIRST_FRAME_TIMEOUT_MS && controller?.playWhenReady == true) {
-                    Log.w(VIDEO_LOG_TAG, "watchdog: no first frame track=$trackId")
-                    fallBackToAudio(trackId)
-                    return@launch
+                val currentId = snapshot.currentTrack?.id
+                if (currentId != null && currentId != trackId) return@launch
+                if (controller?.playWhenReady == true) {
+                    playingWaitedMs += VIDEO_WATCHDOG_POLL_MS
+                    if (playingWaitedMs >= VIDEO_FIRST_FRAME_TIMEOUT_MS) {
+                        Log.w(VIDEO_LOG_TAG, "watchdog: no first frame track=$trackId")
+                        fallBackToAudio(trackId)
+                        return@launch
+                    }
                 }
             }
         }
     }
 
     /** Rebuilds the timeline with the current video flag, keeping position. */
-    private fun rebuildTimelineForVideoMode(failedTrackId: String? = null) {
+    private fun rebuildTimelineForVideoMode(failedTrackId: String? = null, attempt: Int = 0) {
         val activeController = controller ?: return
-        if (activeController.mediaItemCount == 0 || queue.size != activeController.mediaItemCount) return
+        if (activeController.mediaItemCount == 0) return
+        if (queue.size != activeController.mediaItemCount) {
+            // The controller's timeline snapshot can lag a just-issued
+            // setMediaItems; retry briefly instead of silently doing nothing
+            // (state has already flipped, so a no-op would strand the UI).
+            if (attempt < VIDEO_REBUILD_MAX_ATTEMPTS) {
+                scope.launch {
+                    delay(VIDEO_REBUILD_RETRY_DELAY_MS)
+                    rebuildTimelineForVideoMode(failedTrackId, attempt + 1)
+                }
+            }
+            return
+        }
         val index = activeController.currentMediaItemIndex.coerceIn(0, queue.lastIndex)
         val position = activeController.currentPosition.coerceAtLeast(0L)
         val resume = activeController.playWhenReady
@@ -711,6 +746,7 @@ class PlayerManager(
         if (track?.id != lastVideoTrackId) {
             val newTrackId = track?.id
             lastVideoTrackId = newTrackId
+            VideoDiagnostics.reset()
             videoWatchdogJob?.cancel()
             videoWatchdogJob = null
             _state.update {
@@ -755,6 +791,14 @@ class PlayerManager(
                     surfaceVideoSize.height.coerceAtLeast(0)
                 } else {
                     0
+                },
+                videoDebugInfo = if (videoModeOn()) {
+                    val w = if (videoTextureView != null) surfaceVideoSize.width.coerceAtLeast(0) else 0
+                    val h = if (videoTextureView != null) surfaceVideoSize.height.coerceAtLeast(0) else 0
+                    "${VideoDiagnostics.summary()} ${w}x$h " +
+                        "frame=${if (current.videoFirstFrameRendered) "ya" else "belum"}"
+                } else {
+                    ""
                 },
             )
         }
@@ -894,7 +938,8 @@ private const val TRACK_SNAPSHOT_KEY = "tamamusic_track_snapshot"
 private const val VIDEO_LOG_TAG = "TamaVideo"
 private const val VIDEO_FIRST_FRAME_TIMEOUT_MS = 20_000L
 private const val VIDEO_WATCHDOG_POLL_MS = 1_000L
-private const val VIDEO_WATCHDOG_MAX_MS = 60_000L
+private const val VIDEO_REBUILD_MAX_ATTEMPTS = 3
+private const val VIDEO_REBUILD_RETRY_DELAY_MS = 300L
 
 /** Stable media URI; video mode only adds the flag the media source factory reads. */
 internal fun trackStreamUri(trackId: String, video: Boolean): String =

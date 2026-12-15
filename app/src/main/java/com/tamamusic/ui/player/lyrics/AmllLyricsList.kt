@@ -41,6 +41,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.tamamusic.R
 import com.tamamusic.data.local.LyricsRomanizationMode
@@ -155,8 +158,15 @@ internal fun AmllLyricsList(
 
     LaunchedEffect(listState.interactionSource) {
         listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start && autoScrollPreference) {
+            // The resume countdown starts at drag END: counting from drag
+            // start snaps the user back mid-scroll on slow manual browsing.
+            if (autoScrollPreference && interaction is DragInteraction.Start) {
                 followPosition = false
+                resumeAtMs = 0L
+            }
+            if (autoScrollPreference &&
+                (interaction is DragInteraction.Stop || interaction is DragInteraction.Cancel)
+            ) {
                 resumeAtMs = SystemClock.elapsedRealtime() + 3_500L
             }
         }
@@ -278,6 +288,9 @@ internal fun AmllLyricsList(
                                         Modifier
                                     },
                                 )
+                                // Canvas-drawn synced text has no semantics of
+                                // its own; expose the line as text for readers.
+                                .semantics { text = AnnotatedString(line.text) }
                                 .clickable(
                                     interactionSource = interactionSource,
                                     indication = ripple(),

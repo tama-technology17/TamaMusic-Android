@@ -64,18 +64,23 @@ class LyricsManager(
         if (!forceRefresh) {
             cached(request)?.let { return it }
         }
+        val key = request.trackId + "|" + (forceProviderId ?: "auto")
         if (forceRefresh) {
+            // Supersede any in-flight run for the same key instead of letting
+            // two waterfalls race the same cache file.
+            inFlight.remove(key)?.cancel()
             return resolveInternal(request, forceProviderId, forceRefresh = true)
         }
-        val key = request.trackId + "|" + (forceProviderId ?: "auto")
         val deferred = inFlight.computeIfAbsent(key) {
             scope.async { resolveInternal(request, forceProviderId, forceRefresh = false) }
+                .also { created ->
+                    // Only the deferred's own completion frees the slot: if an
+                    // awaiter is cancelled (screen closed), the background run
+                    // keeps its dedupe entry instead of forking a second one.
+                    created.invokeOnCompletion { inFlight.remove(key, created) }
+                }
         }
-        try {
-            return deferred.await()
-        } finally {
-            inFlight.remove(key, deferred)
-        }
+        return deferred.await()
     }
 
     /**

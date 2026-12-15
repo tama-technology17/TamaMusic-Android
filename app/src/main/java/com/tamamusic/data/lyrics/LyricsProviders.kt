@@ -16,8 +16,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.encodeURLPathPart
+import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -482,6 +483,23 @@ class LyricsProviders(
         if (status !in 200..299) {
             throw LyricsProviderException("HTTP $status", status)
         }
-        return response.bodyAsText().takeIf { it.isNotBlank() }
+        // Bounded read: never materialize an unbounded body from a third-party
+        // endpoint (a huge 200 response would otherwise OOM the process).
+        val buffer = ByteArray(MAX_LYRICS_TEXT_BYTES + 1)
+        val source = response.bodyAsChannel().readRemaining(buffer.size.toLong())
+        var total = 0
+        while (total < buffer.size) {
+            val read = source.readAtMostTo(buffer, total, buffer.size - total)
+            if (read <= 0) break
+            total += read
+        }
+        if (total > MAX_LYRICS_TEXT_BYTES) {
+            throw LyricsProviderException("Respons terlalu besar", 413)
+        }
+        return buffer.decodeToString(0, total).takeIf { it.isNotBlank() }
+    }
+
+    private companion object {
+        const val MAX_LYRICS_TEXT_BYTES = 2_000_000
     }
 }

@@ -22,12 +22,23 @@ import com.metrolist.innertubex.pages.syncedLyricsForVideo
 import com.metrolist.innertubex.pages.watchQueue
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 
 /**
  * Owns the single InnerTubeX/Ktor stack for the process.
  */
 class InnerTubeClient {
-    val httpClient: HttpClient = HttpClient(OkHttp)
+    // Bounded per-request timeouts so a hung/slow-drip response can never
+    // spin callers forever (cache fallbacks only trigger on exceptions).
+    // SABR chunk requests are individual short requests, unaffected in
+    // practice by the 30 s request cap.
+    val httpClient: HttpClient = HttpClient(OkHttp) {
+        install(HttpTimeout) {
+            requestTimeoutMillis = 30_000L
+            connectTimeoutMillis = 20_000L
+            socketTimeoutMillis = 30_000L
+        }
+    }
 
     private val innerTube: InnerTube = InnerTube(httpClient = httpClient)
     private val configStore = RemotePlayerConfigStore(httpClient, PlayerConfigRepository.disabled())

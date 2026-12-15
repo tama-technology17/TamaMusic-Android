@@ -20,31 +20,33 @@ class PreferencesStore(context: Context) {
 
     private val dataStore = context.applicationContext.appPreferencesDataStore
 
+    private val safeData = dataStore.data.orEmptyOnCorruption()
+
     val personalizationFlow: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[PERSONALIZED_KEY] ?: true }
+        safeData.map { preferences -> preferences[PERSONALIZED_KEY] ?: true }
 
     val explorationFlow: Flow<Float> =
-        dataStore.data.map { preferences -> preferences[EXPLORATION_KEY] ?: 0.3f }
+        safeData.map { preferences -> preferences[EXPLORATION_KEY] ?: 0.3f }
 
     val recentSearchesFlow: Flow<List<String>> =
-        dataStore.data.map { preferences -> decodeSearches(preferences[RECENT_SEARCHES_KEY].orEmpty()) }
+        safeData.map { preferences -> decodeSearches(preferences[RECENT_SEARCHES_KEY].orEmpty()) }
 
     val preferOriginalsFlow: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[PREFER_ORIGINALS_KEY] ?: true }
+        safeData.map { preferences -> preferences[PREFER_ORIGINALS_KEY] ?: true }
 
     val audioCacheEnabledFlow: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[AUDIO_CACHE_ENABLED_KEY] ?: true }
+        safeData.map { preferences -> preferences[AUDIO_CACHE_ENABLED_KEY] ?: true }
 
     val audioCacheMaxBytesFlow: Flow<Long> =
-        dataStore.data.map { preferences ->
+        safeData.map { preferences ->
             preferences[AUDIO_CACHE_MAX_BYTES_KEY] ?: AudioCacheSize.MB_256.bytes
         }
 
     val lyricsPrefetchFlow: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[LYRICS_PREFETCH_KEY] ?: true }
+        safeData.map { preferences -> preferences[LYRICS_PREFETCH_KEY] ?: true }
 
     val videoModeFlow: Flow<Boolean> =
-        dataStore.data.map { preferences -> preferences[VIDEO_MODE_KEY] ?: false }
+        safeData.map { preferences -> preferences[VIDEO_MODE_KEY] ?: false }
 
     suspend fun personalizationEnabled(): Boolean = personalizationFlow.first()
 

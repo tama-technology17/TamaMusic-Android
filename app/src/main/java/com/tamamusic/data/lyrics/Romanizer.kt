@@ -148,7 +148,9 @@ object Romanizer {
             var jong = 0
             var consumed = 2
             val jongJamo = jamo.getOrNull(i + 2)?.code?.minus(0x11A8) ?: -1
-            if (jongJamo in 0..27) {
+            // Jongseong jamo run U+11A8..U+11C2 (indices 0..26 -> jong 1..27);
+            // U+11C3 is unassigned and must not become jong=28 (array bounds).
+            if (jongJamo in 0..26) {
                 jong = jongJamo + 1
                 consumed = 3
             }

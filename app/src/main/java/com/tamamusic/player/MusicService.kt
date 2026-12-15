@@ -2,6 +2,8 @@ package com.tamamusic.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -28,9 +30,21 @@ class MusicService : MediaSessionService() {
 
     private companion object {
         const val VIDEO_LOG_TAG = "TamaVideo"
+        const val POSITION_POLL_MS = 250L
     }
 
     private var mediaSession: MediaSession? = null
+
+    // True player position for SABR flow control, polled from ExoPlayer.
+    // SABR producers wait for this to advance before fetching more segments.
+    private val playbackPosition = SabrPlaybackPosition()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val positionTick = object : Runnable {
+        override fun run() {
+            mediaSession?.player?.let { playbackPosition.update(it.currentPosition) }
+            mainHandler.postDelayed(this, POSITION_POLL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +54,7 @@ class MusicService : MediaSessionService() {
             streamProvider = container.streamProvider,
             httpClient = container.innerTubeClient.httpClient,
             audioCacheHolder = container.audioCacheHolder,
+            playbackPosition = playbackPosition,
         )
         val audioSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(trackDataSourceFactory)
@@ -85,6 +100,7 @@ class MusicService : MediaSessionService() {
                         VIDEO_LOG_TAG,
                         "service player error code=${error.errorCode} type=${error::class.simpleName}",
                     )
+                    VideoDiagnostics.recordPlayerError(error.errorCode)
                 }
             },
         )
@@ -102,6 +118,7 @@ class MusicService : MediaSessionService() {
                             VIDEO_LOG_TAG,
                             "load error dataType=${mediaLoadData.dataType} error=${error::class.simpleName}",
                         )
+                        VideoDiagnostics.recordLoadError(error::class.simpleName ?: "IOException")
                     }
                 }
             },
@@ -123,6 +140,8 @@ class MusicService : MediaSessionService() {
             .build()
             .apply { setSmallIcon(R.drawable.ic_stat_music) }
         setMediaNotificationProvider(notificationProvider)
+
+        mainHandler.post(positionTick)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -135,6 +154,7 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(positionTick)
         mediaSession?.run {
             player.release()
             release()

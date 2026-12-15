@@ -1,5 +1,6 @@
 package com.tamamusic.ui.settings
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -7,6 +8,8 @@ import android.net.Uri
 import com.tamamusic.data.local.DetailCacheStore
 import com.tamamusic.data.local.HomeCacheStore
 import com.tamamusic.data.local.ImportDestination
+import com.tamamusic.data.local.ImportMatcher
+import com.tamamusic.data.local.ImportPreviewRow
 import com.tamamusic.data.local.ImportSummary
 import com.tamamusic.data.local.LibraryData
 import com.tamamusic.data.local.LibraryTransfer
@@ -21,7 +24,9 @@ import com.tamamusic.data.local.PreferencesStore
 import com.tamamusic.data.local.SearchCacheStore
 import com.tamamusic.data.local.TrackCacheStore
 import com.tamamusic.player.AudioCacheHolder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -121,6 +126,22 @@ class SettingsViewModel(
     private val _transferBusy = MutableStateFlow(false)
     val transferBusy: StateFlow<Boolean> = _transferBusy.asStateFlow()
 
+    // Transient transfer state lives here so rotation (which recreates the
+    // composition but not the ViewModel) cannot silently drop a pending SAF
+    // picker operation or cancel import matching mid-run.
+    val pendingCsvLibraryState = mutableStateOf<LibraryData?>(null)
+    val pendingExportState = mutableStateOf<PendingExport?>(null)
+    val m3uExportQueueState = mutableStateOf<List<Pair<String, List<Track>>>>(emptyList())
+    val m3uExportIndexState = mutableStateOf(0)
+    val importPreviewState = mutableStateOf<List<ImportPreviewRow>>(emptyList())
+    val importMatchingState = mutableStateOf(false)
+    val importDoneState = mutableStateOf(0)
+    val importTotalState = mutableStateOf(0)
+    val importMatchingTitleState = mutableStateOf("")
+    val importMatchingArtistState = mutableStateOf("")
+    val importDefaultNameState = mutableStateOf("Playlist impor")
+    val importJobState = mutableStateOf<Job?>(null)
+
     init {
         refreshCacheStats()
     }
@@ -186,6 +207,47 @@ class SettingsViewModel(
                 TransferStatus.Imported(libraryTransfer.commitImport(tracks, destination))
             }.getOrElse { error -> TransferStatus.Failed(error.message ?: "Impor gagal.") }
             _transferBusy.value = false
+        }
+    }
+
+    /**
+     * Runs import matching in the ViewModel scope so rotation cannot cancel
+     * it mid-run; progress publishes into the transfer states above.
+     */
+    fun startImportMatching(
+        rows: List<com.tamamusic.data.local.ImportedRow>,
+        libraryTracks: List<Track>,
+        matcher: ImportMatcher,
+        emptyFileMessage: String,
+    ) {
+        importJobState.value?.cancel()
+        importMatchingState.value = true
+        importDoneState.value = 0
+        importTotalState.value = rows.size
+        importPreviewState.value = emptyList()
+        importDefaultNameState.value =
+            rows.firstOrNull { !it.sourcePlaylist.isNullOrBlank() }?.sourcePlaylist
+                ?: "Playlist impor"
+        importJobState.value = viewModelScope.launch {
+            try {
+                val matched = withContext(Dispatchers.IO) {
+                    matcher.matchAll(rows, libraryTracks) { progress ->
+                        importDoneState.value = progress.index + 1
+                        importMatchingTitleState.value = progress.title
+                        importMatchingArtistState.value = progress.artist
+                    }
+                }
+                importPreviewState.value = matched
+                importMatchingState.value = false
+            } catch (cancelled: CancellationException) {
+                importMatchingState.value = false
+                throw cancelled
+            } catch (error: Throwable) {
+                importMatchingState.value = false
+                importPreviewState.value = emptyList()
+                importDoneState.value = 0
+                failTransfer(error.message?.takeIf { it.isNotBlank() } ?: emptyFileMessage)
+            }
         }
     }
 

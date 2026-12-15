@@ -132,7 +132,15 @@ fun ImportPreviewSheet(
         }
     }
     val foundCount = rows.count { it.isFound }
-    val canConfirm = !matching && selected.isNotEmpty() && rows.isNotEmpty()
+    // Count what would actually be imported: resolved, non-duplicate tracks.
+    val effectiveCount = remember(rows, selected, destinationIds) {
+        selected.mapNotNull { rows.getOrNull(it)?.track }
+            .filter { it.id !in destinationIds }
+            .distinctBy { it.id }
+            .size
+    }
+    val canConfirm = !matching && effectiveCount > 0 && rows.isNotEmpty() &&
+        (choice != DestinationChoice.EXISTING_PLAYLIST || !existingPlaylistId.isNullOrBlank())
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -375,6 +383,7 @@ fun ImportPreviewSheet(
                         ),
                     )
                 }
+                if (library.playlists.isNotEmpty()) {
                 DestinationRow(
                     label = stringResource(R.string.transfer_import_existing_playlist),
                     selected = choice == DestinationChoice.EXISTING_PLAYLIST,
@@ -396,6 +405,7 @@ fun ImportPreviewSheet(
                         }
                     }
                 }
+                }
                 DestinationRow(
                     label = stringResource(R.string.transfer_import_favorites),
                     selected = choice == DestinationChoice.FAVORITES,
@@ -405,7 +415,7 @@ fun ImportPreviewSheet(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = stringResource(R.string.transfer_export_selected, selected.size),
+                    text = stringResource(R.string.transfer_export_selected, effectiveCount),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (canConfirm) Gold else Muted,
                     modifier = Modifier.weight(1f),
@@ -413,6 +423,7 @@ fun ImportPreviewSheet(
                 GoldPillButton(
                     text = stringResource(R.string.transfer_import_confirm),
                     onClick = {
+                        if (!canConfirm) return@GoldPillButton
                         val tracks = selected.sorted()
                             .mapNotNull { rows.getOrNull(it)?.track }
                             .filter { it.id !in destinationIds }

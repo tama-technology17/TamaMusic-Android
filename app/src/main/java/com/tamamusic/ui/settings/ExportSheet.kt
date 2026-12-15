@@ -114,7 +114,8 @@ fun ExportSheet(
                 .sumOf { it.tracks.size }
             fromPlaylists + if (includeFavorites) library.favorites.size else 0
         }
-        mode == ExportMode.SONGS -> selectedTrackIds.size
+        mode == ExportMode.SONGS -> selectedTrackIds.size +
+            if (includeFavorites && !includeAll) library.favorites.size else 0
         else -> if (includeFavorites) library.favorites.size else 0
     }
     val canContinue = selectedCount > 0
@@ -408,6 +409,7 @@ fun ExportSheet(
                 GoldPillButton(
                     text = stringResource(R.string.transfer_export_continue),
                     onClick = {
+                        if (!canContinue) return@GoldPillButton
                         onConfirm(
                             ExportSelection(
                                 trackIds = if (mode == ExportMode.SONGS && !includeAll) {

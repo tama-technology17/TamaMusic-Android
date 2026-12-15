@@ -77,16 +77,29 @@ class InnerTubeStreamProvider internal constructor(
         val key = cacheKey(videoId, wantVideo)
         cachedFresh(key)?.let { return it }
 
-        val deferred = inFlight.computeIfAbsent(key) {
-            scope.async { extract(videoId, wantVideo) }
+        var deferred = inFlight[key]
+        if (deferred == null) {
+            val created = scope.async { extract(videoId, wantVideo) }
+            val raced = inFlight.putIfAbsent(key, created)
+            deferred = raced ?: created
+            if (raced == null) {
+                // Registered outside computeIfAbsent: completing handlers must
+                // not run (and mutate the map) inside a mapping function.
+                // The caching awaiter also persists the result when every
+                // caller times out, instead of discarding the extraction.
+                created.invokeOnCompletion { inFlight.remove(key, created) }
+                scope.launch {
+                    runCatching { created.await() }.onSuccess { (stream, refreshAfterMs) ->
+                        putCache(key, stream, refreshAfterMs)
+                    }
+                }
+            } else {
+                created.cancel()
+            }
         }
-        try {
-            val (stream, refreshAfterMs) = deferred.await()
-            putCache(key, stream, refreshAfterMs)
-            return stream
-        } finally {
-            inFlight.remove(key, deferred)
-        }
+        val (stream, refreshAfterMs) = deferred.await()
+        putCache(key, stream, refreshAfterMs)
+        return stream
     }
 
     override fun prefetch(videoId: String, wantVideo: Boolean) {
@@ -156,11 +169,15 @@ class InnerTubeStreamProvider internal constructor(
         )
 
         val stream = extracted.toResolvedStream(wantVideo)
+        val nowMs = System.currentTimeMillis()
         val expiresAtMs = extracted.expiresAt?.toEpochMilliseconds() ?: 0L
+        // Never extend freshness past the signed URL's real expiry: a URL with
+        // under a minute left must be considered stale immediately, not
+        // coerced to now+30s (which would replay a dead URL until it lapses).
         val refreshAfterMs = if (expiresAtMs > 0L) {
-            (expiresAtMs - 60_000L).coerceAtLeast(System.currentTimeMillis() + 30_000L)
+            (expiresAtMs - 60_000L).coerceAtLeast(nowMs)
         } else {
-            System.currentTimeMillis() + 10 * 60_000L
+            nowMs + 10 * 60_000L
         }
         return stream to refreshAfterMs
     }
@@ -202,7 +219,7 @@ internal fun ExtractedStream.toResolvedStream(wantVideo: Boolean): ResolvedStrea
         )
     }
 
-    if (audioUrl.isNotBlank()) {
+    if (audioUrl.isNotBlank() && !audioUrl.startsWith(SABR_AUDIO_SCHEME)) {
         return ResolvedStream.Direct(
             url = audioUrl,
             headers = headers,
@@ -224,6 +241,7 @@ internal fun ExtractedStream.toResolvedStream(wantVideo: Boolean): ResolvedStrea
 }
 
 private const val SABR_VIDEO_SCHEME = "sabr-video://"
+private const val SABR_AUDIO_SCHEME = "sabr://"
 
 /** Same diagnostics tag as the player; summaries only, never signed URLs. */
 private const val VIDEO_LOG_TAG = "TamaVideo"

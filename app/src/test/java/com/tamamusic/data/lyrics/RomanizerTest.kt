@@ -57,6 +57,12 @@ class RomanizerTest {
     }
 
     @Test
+    fun unassignedJongseongJamoDoesNotCrash() {
+        // U+11C3 is unassigned; it must not index past the jongseong tables.
+        assertNull(Romanizer.romanize("\u1100\u1161\u11C3"))
+    }
+
+    @Test
     fun rubyRequiresPerWordModeAndSixtyPercentCoverage() {
         fun line(vararg phonetics: String?) = LyricsLine(
             text = "x",

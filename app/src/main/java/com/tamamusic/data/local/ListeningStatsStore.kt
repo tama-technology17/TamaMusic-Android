@@ -9,7 +9,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.DayTrackBucket
 import com.tamamusic.domain.model.ListeningEvent
 import com.tamamusic.domain.model.SIGNAL_PLAY
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,7 +35,9 @@ class ListeningStatsStore(context: Context) {
     private val dataStore = context.applicationContext.listeningStatsDataStore
 
     val bucketsFlow: Flow<Map<LocalDate, List<DayTrackBucket>>> =
-        dataStore.data.map { preferences -> decode(preferences[BUCKETS_KEY].orEmpty()) }
+        dataStore.data.orEmptyOnCorruption()
+            .map { preferences -> decode(preferences[BUCKETS_KEY].orEmpty()) }
+            .flowOn(Dispatchers.Default)
 
     /** Records one finished play session. Non-play signals and sub-5-second
      *  sessions are ignored so the numbers match the page's definition. */

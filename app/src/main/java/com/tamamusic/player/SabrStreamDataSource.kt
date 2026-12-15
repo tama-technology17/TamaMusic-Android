@@ -38,9 +38,14 @@ import java.io.IOException
  * already parsed the init segment during its probe) the init chunk is skipped
  * and the producer starts a little before the mapped target time, so the
  * bytes served are the media segments ExoPlayer expects at that offset.
- * The producer position also advances by the end time of the last received
- * chunk instead of a byte-proportion estimate, which is wrong for VBR video
- * and makes the server skip segments, stalling the decoder after warm-up.
+ *
+ * The SABR `playbackPositionMs` supplier is the player's real position from
+ * [playbackPosition] (polled by the service, as Metrolist does from its
+ * progress loop). InnerTubeX waits for that position to advance before
+ * fetching more segments and throttles readahead relative to it, so any
+ * estimated position (byte proportion, downloaded edge) stalls fetching or
+ * makes the server skip segments. The service always provides the holder;
+ * without one the supplier stays pinned at the producer start time.
  */
 @OptIn(ExperimentalSabrApi::class)
 @UnstableApi
@@ -50,6 +55,7 @@ internal class SabrStreamDataSource(
     private val uri: Uri,
     private val video: Boolean = false,
     private val skipInitialization: Boolean = false,
+    private val playbackPosition: SabrPlaybackPosition? = null,
 ) : DataSource {
 
     private var channel: Channel<ByteArray>? = null
@@ -58,8 +64,6 @@ internal class SabrStreamDataSource(
     private var currentChunk: ByteArray? = null
     private var currentOffset = 0
     private var bytesRemaining = C.LENGTH_UNSET.toLong()
-    @Volatile private var bytesRead = 0L
-    @Volatile private var producerTimeMs = 0L
     private var loggedFirstChunk = false
     private var startBytePosition = 0L
     private var startTimeMs = 0L
@@ -78,7 +82,6 @@ internal class SabrStreamDataSource(
         } else {
             totalLength
         }
-        bytesRead = 0L
         currentChunk = null
         currentOffset = 0
         opened = true
@@ -94,26 +97,26 @@ internal class SabrStreamDataSource(
                 // extractor state); a seek re-open skips it and prerolls.
                 val effectiveSkipInit = skipInitialization && startBytePosition > 0L
                 val producerStartMs = producerStartTimeMs(startTimeMs, effectiveSkipInit)
-                producerTimeMs = producerStartMs
                 loggedFirstChunk = false
                 Log.d(
                     VIDEO_LOG_TAG,
                     "sabr producer start video=$video bytePos=$startBytePosition " +
                         "startMs=$startTimeMs producerStartMs=$producerStartMs skipInit=$effectiveSkipInit",
                 )
+                val positionSupplier: () -> Long = playbackPosition?.supplier() ?: { producerStartMs }
                 val chunkFlow = if (video) {
                     SabrVideoStream(
                         httpClient = httpClient,
                         bootstrap = stream.bootstrap,
                         initialPlayerTimeMs = producerStartMs,
-                        playbackPositionMs = { producerTimeMs },
+                        playbackPositionMs = positionSupplier,
                     ).chunks()
                 } else {
                     SabrAudioStream(
                         httpClient = httpClient,
                         bootstrap = stream.bootstrap,
                         initialPlayerTimeMs = producerStartMs,
-                        playbackPositionMs = { producerTimeMs },
+                        playbackPositionMs = positionSupplier,
                     ).chunks()
                 }
                 chunkFlow.collect { chunk ->
@@ -123,7 +126,6 @@ internal class SabrStreamDataSource(
                             Log.d(VIDEO_LOG_TAG, "sabr init chunk skipped video=$video")
                         }
                     } else {
-                        producerTimeMs = nextProducerTimeMs(producerTimeMs, chunk.startMs, chunk.durationMs)
                         if (!loggedFirstChunk) {
                             loggedFirstChunk = true
                             Log.d(
@@ -142,9 +144,11 @@ internal class SabrStreamDataSource(
                 chunkChannel.close(cancelled)
                 throw cancelled
             } catch (error: Throwable) {
-                // Class name only: SABR failure messages can embed request data.
+                // Class name only, and no preserved cause: SABR failure
+                // messages can embed request data (signed endpoint URLs).
                 Log.w(VIDEO_LOG_TAG, "sabr producer failed video=$video error=${error::class.simpleName}")
-                chunkChannel.close(IOException(error.message ?: "Aliran SABR gagal.", error))
+                VideoDiagnostics.recordProducerFailure(error::class.simpleName ?: "Throwable")
+                chunkChannel.close(IOException("Aliran SABR gagal."))
             }
         }
 
@@ -173,7 +177,6 @@ internal class SabrStreamDataSource(
         val toCopy = minOf(available, length, limitedByLength)
         System.arraycopy(chunk, currentOffset, buffer, offset, toCopy)
         currentOffset += toCopy
-        bytesRead += toCopy.toLong()
         if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
             bytesRemaining -= toCopy.toLong()
         }
@@ -193,7 +196,6 @@ internal class SabrStreamDataSource(
         currentChunk = null
         currentOffset = 0
         bytesRemaining = 0L
-        bytesRead = 0L
     }
 
     /**
@@ -210,7 +212,9 @@ internal class SabrStreamDataSource(
 
         val error = result.exceptionOrNull()
         if (error != null) {
-            throw IOException(error.message ?: "Aliran SABR gagal.", error)
+            // No preserved cause: producer failure messages can embed
+            // request data, and ExoPlayer logs the full throwable chain.
+            throw IOException("Aliran SABR gagal.")
         }
         return null
     }
@@ -237,14 +241,3 @@ internal fun producerStartTimeMs(mappedTimeMs: Long, skipInitialization: Boolean
     } else {
         mappedTimeMs.coerceAtLeast(0L)
     }
-
-/**
- * Advances the reported playback position to the end of the newest media
- * chunk received. This keeps the SABR fetch window at the downloaded edge;
- * estimating the position from the byte count instead drifts badly on VBR
- * streams and makes the server skip segments the decoder is waiting for.
- */
-internal fun nextProducerTimeMs(currentMs: Long, chunkStartMs: Long?, chunkDurationMs: Long?): Long {
-    val startMs = chunkStartMs ?: return currentMs
-    return maxOf(currentMs, startMs + (chunkDurationMs ?: 0L))
-}

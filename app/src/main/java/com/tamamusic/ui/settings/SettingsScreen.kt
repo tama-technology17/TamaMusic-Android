@@ -125,14 +125,14 @@ fun SettingsScreen(
     var cacheConfirmTarget by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
     var exportSelection by remember { mutableStateOf<ExportSelection?>(null) }
-    var importPreview by remember { mutableStateOf<List<ImportPreviewRow>>(emptyList()) }
-    var importMatching by remember { mutableStateOf(false) }
-    var importDone by remember { mutableStateOf(0) }
-    var importTotal by remember { mutableStateOf(0) }
-    var importMatchingTitle by remember { mutableStateOf("") }
-    var importMatchingArtist by remember { mutableStateOf("") }
-    var importDefaultName by remember { mutableStateOf("Playlist impor") }
-    var importJob by remember { mutableStateOf<Job?>(null) }
+    var importPreview by viewModel.importPreviewState
+    var importMatching by viewModel.importMatchingState
+    var importDone by viewModel.importDoneState
+    var importTotal by viewModel.importTotalState
+    var importMatchingTitle by viewModel.importMatchingTitleState
+    var importMatchingArtist by viewModel.importMatchingArtistState
+    var importDefaultName by viewModel.importDefaultNameState
+    var importJob by viewModel.importJobState
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     // Deterministic default file names: playlist/favorites + ISO date.
@@ -142,7 +142,7 @@ fun SettingsScreen(
         return "$safeBase-$date.$extension"
     }
 
-    var pendingCsvLibrary by remember { mutableStateOf<LibraryData?>(null) }
+    var pendingCsvLibrary by viewModel.pendingCsvLibraryState
     val csvExportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
     ) { uri ->
@@ -154,11 +154,9 @@ fun SettingsScreen(
     }
 
     // M3U is one file per source playlist: queue through the SAF picker.
-    var m3uExportQueue by remember {
-        mutableStateOf<List<Pair<String, List<Track>>>>(emptyList())
-    }
-    var m3uExportIndex by remember { mutableStateOf(0) }
-    var pendingExport by remember { mutableStateOf<PendingExport?>(null) }
+    var m3uExportQueue by viewModel.m3uExportQueueState
+    var m3uExportIndex by viewModel.m3uExportIndexState
+    var pendingExport by viewModel.pendingExportState
 
     val launchNextM3uExport = remember {
         object : (Pair<String, List<Track>>) -> Unit {
@@ -196,45 +194,30 @@ fun SettingsScreen(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        importJob?.cancel()
-        importMatching = true
-        importDone = 0
-        importTotal = 0
-        importPreview = emptyList()
-        importJob = scope.launch {
+        scope.launch {
             try {
                 val (rows, _) = viewModel.readImportRows(uri)
                 if (rows.isEmpty()) {
-                    importMatching = false
                     viewModel.failTransfer(
                         appContext.getString(R.string.transfer_import_no_rows),
                     )
                     return@launch
                 }
-                importTotal = rows.size
-                importDefaultName = rows.firstOrNull { !it.sourcePlaylist.isNullOrBlank() }
-                    ?.sourcePlaylist ?: "Playlist impor"
                 val libraryTracks = library.favorites +
                     library.playlists.flatMap { it.tracks }
                 val matcher = ImportMatcher(
                     container.musicRepository,
                     container.trackCacheStore,
                 )
-                val matched = withContext(Dispatchers.IO) {
-                    matcher.matchAll(rows, libraryTracks) { progress ->
-                        importDone = progress.index + 1
-                        importMatchingTitle = progress.title
-                        importMatchingArtist = progress.artist
-                    }
-                }
-                importPreview = matched
-                importMatching = false
+                viewModel.startImportMatching(
+                    rows = rows,
+                    libraryTracks = libraryTracks,
+                    matcher = matcher,
+                    emptyFileMessage = appContext.getString(R.string.transfer_import_empty_file),
+                )
             } catch (cancelled: CancellationException) {
-                importMatching = false
+                throw cancelled
             } catch (error: Throwable) {
-                importMatching = false
-                importPreview = emptyList()
-                importDone = 0
                 viewModel.failTransfer(
                     error.message?.takeIf { it.isNotBlank() }
                         ?: appContext.getString(R.string.transfer_import_empty_file),
@@ -288,6 +271,9 @@ fun SettingsScreen(
                 importPreview = emptyList()
             },
             onConfirm = { tracks, destination ->
+                importJob?.cancel()
+                importJob = null
+                importMatching = false
                 importPreview = emptyList()
                 viewModel.commitImport(tracks, destination)
             },
@@ -429,9 +415,17 @@ fun SettingsScreen(
                         color = Muted,
                     )
                     Spacer(Modifier.height(12.dp))
+                    // Local drag state: the persisted flow lags behind the
+                    // finger, and binding the thumb to it snaps mid-drag.
+                    var draggingExploration by remember { mutableStateOf<Float?>(null) }
+                    val sliderExploration = draggingExploration ?: explorationLevel
                     Slider(
-                        value = explorationLevel,
-                        onValueChange = viewModel::setExplorationLevel,
+                        value = sliderExploration,
+                        onValueChange = { draggingExploration = it },
+                        onValueChangeFinished = {
+                            draggingExploration?.let(viewModel::setExplorationLevel)
+                            draggingExploration = null
+                        },
                         valueRange = 0f..1f,
                         enabled = personalizationEnabled,
                         colors = SliderDefaults.colors(
@@ -443,7 +437,7 @@ fun SettingsScreen(
                         ),
                     )
                     Text(
-                        text = "${(explorationLevel * 100).toInt()}%",
+                        text = "${(sliderExploration * 100).toInt()}%",
                         style = MaterialTheme.typography.labelMedium,
                         color = Gold,
                     )
@@ -903,7 +897,7 @@ fun SettingsScreen(
     }
 }
 
-private data class PendingExport(
+data class PendingExport(
     val name: String,
     val tracks: List<Track>,
 )
@@ -918,7 +912,11 @@ private fun buildExportLibrary(
         // Per-song picks: keep each track under its first source playlist
         // (or Favorit when it only lives there).
         val favoriteIds = library.favorites.map { it.id }.toSet()
-        val favorites = library.favorites.filter { it.id in selection.trackIds }
+        val favorites = if (selection.includeFavorites) {
+            library.favorites
+        } else {
+            library.favorites.filter { it.id in selection.trackIds }
+        }
         val byId = library.favorites.associateBy { it.id }
         val claimed = favorites.map { it.id }.toMutableSet()
         val playlists = library.playlists.mapNotNull { playlist ->

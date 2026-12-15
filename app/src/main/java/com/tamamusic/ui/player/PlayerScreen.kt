@@ -49,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -329,6 +331,15 @@ fun PlayerScreen(
 
                         else -> Unit
                     }
+                    if (state.videoModeEnabled && state.videoDebugInfo.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = state.videoDebugInfo,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted.copy(alpha = 0.65f),
+                            maxLines = 2,
+                        )
+                    }
                     Spacer(Modifier.height(30.dp))
                     Text(
                         text = (
@@ -497,7 +508,13 @@ private fun Seekbar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .semantics { contentDescription = seekDescription }
+                .semantics {
+                    contentDescription = seekDescription
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = displayedPositionMs.toFloat(),
+                        range = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                    )
+                }
                 .pointerInput(enabled, durationMs) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->

@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +36,9 @@ class SearchCacheStore internal constructor(private val cacheFile: File) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private var persistJob: Job? = null
+    private val persistLock = Any()
+    private val writeMutex = Mutex()
+    @Volatile private var persistGeneration = 0L
 
     suspend fun warmUp() {
         withContext(Dispatchers.IO) { ensureLoaded() }
@@ -96,11 +101,17 @@ class SearchCacheStore internal constructor(private val cacheFile: File) {
 
     suspend fun clear() {
         ensureLoaded()
+        synchronized(persistLock) {
+            persistGeneration++
+            persistJob?.cancel()
+            persistJob = null
+        }
         lock.withLock { entries.clear() }
-        persistJob?.cancel()
         withContext(Dispatchers.IO) {
-            runCatching { cacheFile.delete() }
-            runCatching { tmpFile().delete() }
+            writeMutex.withLock {
+                runCatching { cacheFile.delete() }
+                runCatching { tmpFile().delete() }
+            }
         }
     }
 
@@ -117,14 +128,17 @@ class SearchCacheStore internal constructor(private val cacheFile: File) {
     private fun tmpFile(): File = File(cacheFile.parentFile, "$FILE_NAME.tmp")
 
     private fun schedulePersist() {
-        persistJob?.cancel()
-        persistJob = scope.launch {
-            delay(PERSIST_DEBOUNCE_MS)
-            persistNow()
+        synchronized(persistLock) {
+            persistJob?.cancel()
+            val generation = persistGeneration
+            persistJob = scope.launch {
+                delay(PERSIST_DEBOUNCE_MS)
+                persistNow(generation)
+            }
         }
     }
 
-    private suspend fun persistNow() {
+    private suspend fun persistNow(generation: Long) {
         val snapshot = lock.withLock {
             val array = JSONArray()
             entries.forEach { (key, entry) ->
@@ -139,14 +153,17 @@ class SearchCacheStore internal constructor(private val cacheFile: File) {
             }
             JSONObject().put("version", 1).put("entries", array).toString()
         }
-        withContext(Dispatchers.IO) {
-            runCatching {
-                cacheFile.parentFile?.mkdirs()
-                val tmp = tmpFile()
-                tmp.writeText(snapshot)
-                if (!tmp.renameTo(cacheFile)) {
-                    tmp.copyTo(cacheFile, overwrite = true)
-                    tmp.delete()
+        writeMutex.withLock {
+            if (synchronized(persistLock) { persistGeneration } != generation) return@withLock
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    cacheFile.parentFile?.mkdirs()
+                    val tmp = tmpFile()
+                    tmp.writeText(snapshot)
+                    if (!tmp.renameTo(cacheFile)) {
+                        tmp.copyTo(cacheFile, overwrite = true)
+                        tmp.delete()
+                    }
                 }
             }
         }

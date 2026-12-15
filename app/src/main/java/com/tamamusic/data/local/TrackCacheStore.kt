@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +37,9 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private var persistJob: Job? = null
+    private val persistLock = Any()
+    private val writeMutex = Mutex()
+    @Volatile private var persistGeneration = 0L
 
     data class CachedTrack(
         val track: Track,
@@ -66,6 +71,9 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
                     colors?.keys()?.forEach { url ->
                         dominantColors[url] = colors.optInt(url)
                     }
+                    // Trim again after colors load so orphaned artwork URLs
+                    // from evicted tracks do not accumulate forever.
+                    trimLocked()
                 }
             } catch (_: Exception) {
                 tracks.clear()
@@ -75,8 +83,11 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
         }
     }
 
+    // Read paths below are memory-only: they must never block the caller
+    // (composition, main-thread combines) on the first disk load. warmUp()
+    // at app start fills the cache; before that they simply miss.
     fun get(trackId: String): CachedTrack? {
-        ensureLoaded()
+        if (!loaded) return null
         return lock.withLock { tracks[trackId] }
     }
 
@@ -114,7 +125,7 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
 
     /** All cached tracks, most recently seen first. */
     fun recentTracks(limit: Int = MAX_TRACKS): List<Track> {
-        ensureLoaded()
+        if (!loaded) return emptyList()
         return lock.withLock {
             tracks.values.toList().asReversed().take(limit).map { it.track }
         }
@@ -123,8 +134,7 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
     /** Offline search over everything the user has seen, best matches first. */
     fun searchOffline(query: String, limit: Int = 40): List<Track> {
         val tokens = TrackMetadataPolicy.queryTokens(query)
-        if (tokens.isEmpty()) return emptyList()
-        ensureLoaded()
+        if (tokens.isEmpty() || !loaded) return emptyList()
         val scored = lock.withLock {
             tracks.values.map { it.track }
         }.mapNotNull { track ->
@@ -138,14 +148,16 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
     }
 
     fun dominantColorFor(url: String?): Int? {
-        if (url.isNullOrBlank()) return null
-        ensureLoaded()
+        if (url.isNullOrBlank() || !loaded) return null
         return lock.withLock { dominantColors[url] }
     }
 
     fun rememberDominantColor(url: String?, colorArgb: Int) {
         if (url.isNullOrBlank()) return
-        ensureLoaded()
+        if (!loaded) {
+            scope.launch { ensureLoaded() }
+            return
+        }
         val changed = lock.withLock {
             if (dominantColors[url] == colorArgb) {
                 false
@@ -158,22 +170,27 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
     }
 
     fun size(): Int {
-        ensureLoaded()
+        if (!loaded) return 0
         return lock.withLock { tracks.size }
     }
 
     fun fileBytes(): Long = if (cacheFile.exists()) cacheFile.length() else 0L
 
     suspend fun clear() {
-        ensureLoaded()
+        synchronized(persistLock) {
+            persistGeneration++
+            persistJob?.cancel()
+            persistJob = null
+        }
         lock.withLock {
             tracks.clear()
             dominantColors.clear()
         }
-        persistJob?.cancel()
         withContext(Dispatchers.IO) {
-            runCatching { cacheFile.delete() }
-            runCatching { tmpFile().delete() }
+            writeMutex.withLock {
+                runCatching { cacheFile.delete() }
+                runCatching { tmpFile().delete() }
+            }
         }
     }
 
@@ -185,19 +202,26 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
             tracks.clear()
             tracks.putAll(delegate)
         }
+        // Colors belong to artwork URLs; drop orphans of evicted tracks so
+        // the map (and its serialized form) stays bounded by the track LRU.
+        val liveUrls = tracks.values.mapNotNull { it.track.artworkUrl }.toSet()
+        dominantColors.keys.retainAll(liveUrls)
     }
 
     private fun tmpFile(): File = File(cacheFile.parentFile, "$FILE_NAME.tmp")
 
     private fun schedulePersist() {
-        persistJob?.cancel()
-        persistJob = scope.launch {
-            delay(PERSIST_DEBOUNCE_MS)
-            persistNow()
+        synchronized(persistLock) {
+            persistJob?.cancel()
+            val generation = persistGeneration
+            persistJob = scope.launch {
+                delay(PERSIST_DEBOUNCE_MS)
+                persistNow(generation)
+            }
         }
     }
 
-    private suspend fun persistNow() {
+    private suspend fun persistNow(generation: Long) {
         val snapshot = lock.withLock {
             val array = JSONArray()
             // Oldest first so the file order matches the in-memory LRU order.
@@ -214,14 +238,19 @@ class TrackCacheStore internal constructor(private val cacheFile: File) {
                 .put("colors", colors)
                 .toString()
         }
-        withContext(Dispatchers.IO) {
-            runCatching {
-                cacheFile.parentFile?.mkdirs()
-                val tmp = tmpFile()
-                tmp.writeText(snapshot)
-                if (!tmp.renameTo(cacheFile)) {
-                    tmp.copyTo(cacheFile, overwrite = true)
-                    tmp.delete()
+        // Serialize writes and skip stale snapshots: a clear() that happened
+        // after this persist was scheduled must not be overwritten back.
+        writeMutex.withLock {
+            if (synchronized(persistLock) { persistGeneration } != generation) return@withLock
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    cacheFile.parentFile?.mkdirs()
+                    val tmp = tmpFile()
+                    tmp.writeText(snapshot)
+                    if (!tmp.renameTo(cacheFile)) {
+                        tmp.copyTo(cacheFile, overwrite = true)
+                        tmp.delete()
+                    }
                 }
             }
         }

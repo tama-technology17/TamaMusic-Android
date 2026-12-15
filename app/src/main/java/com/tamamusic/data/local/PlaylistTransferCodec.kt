@@ -1,7 +1,6 @@
 package com.tamamusic.data.local
 
 import com.tamamusic.domain.model.Track
-import java.net.URLDecoder
 import java.nio.charset.Charset
 
 /** One playlist recovered from an imported file. */
@@ -98,9 +97,14 @@ object PlaylistTransferCodec {
         out.append("\n")
         tracks.forEach { track ->
             val duration = track.durationSeconds ?: -1
+            // Display line only: raw newlines would split the #EXTINF line.
+            // The lossless title/artist ride in the marker below.
+            val displayTitle = track.title.replace('\n', ' ').replace('\r', ' ')
+            val displayArtist = track.artist.replace('\n', ' ').replace('\r', ' ')
             out.append("#EXTINF:").append(duration).append(",")
-                .append(track.title).append(" - ").append(track.artist).append("\n")
+                .append(displayTitle).append(" - ").append(displayArtist).append("\n")
             val extras = buildList {
+                add("title" to track.title)
                 track.artworkUrl?.takeIf { it.isNotBlank() }?.let { add("artworkUrl" to it) }
                 track.album?.takeIf { it.isNotBlank() }?.let { add("album" to it) }
                 track.artist.takeIf { it.isNotBlank() }?.let { add("artist" to it) }
@@ -235,7 +239,8 @@ object PlaylistTransferCodec {
                         artistKnown = false,
                     )
                     val markerArtist = pendingMeta["artist"]?.let { percentDecode(it) }
-                    val title = when {
+                    val markerTitle = pendingMeta["title"]?.let { percentDecode(it) }
+                    val title = markerTitle ?: when {
                         markerArtist != null -> {
                             val label = pendingTitle.orEmpty().trim()
                             val suffix = " - $markerArtist"
@@ -470,10 +475,13 @@ object PlaylistTransferCodec {
                             artistKnown = false,
                         )
                         val markerArtist = pendingMeta["artist"]?.let { percentDecode(it) }
+                        val markerTitle = pendingMeta["title"]?.let { percentDecode(it) }
                         // Our own export writes "Title - Artist" in #EXTINF
                         // and also stores the artist in the marker; the
                         // marker wins and the label's title half is kept.
-                        val resolvedTitle = when {
+                        // The marker title also preserves characters the
+                        // display line cannot (newlines).
+                        val resolvedTitle = markerTitle ?: when {
                             markerArtist != null -> {
                                 val label = pendingTitle.orEmpty().trim()
                                 val suffix = " - $markerArtist"
@@ -645,13 +653,33 @@ object PlaylistTransferCodec {
     private fun percentEncode(value: String): String =
         value.map { ch ->
             when (ch) {
-                ';', '=', '#', '%' -> "%" + ch.code.toString(16).uppercase().padStart(2, '0')
+                ';', '=', '#', '%', '+', '\n', '\r' ->
+                    "%" + ch.code.toString(16).uppercase().padStart(2, '0')
+
                 else -> ch.toString()
             }
         }.joinToString("")
 
-    private fun percentDecode(value: String): String =
-        runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+    // Manual %XX decoding: URLDecoder would also turn '+' into a space, which
+    // corrupts values containing a literal plus (encode escapes it as %2B).
+    private fun percentDecode(value: String): String {
+        if (!value.contains('%')) return value
+        val bytes = mutableListOf<Byte>()
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            val hex = if (ch == '%' && i + 2 < value.length) value.substring(i + 1, i + 3) else null
+            val byteValue = hex?.toIntOrNull(16)
+            if (ch == '%' && byteValue != null) {
+                bytes += byteValue.toByte()
+                i += 3
+            } else {
+                bytes += ch.toString().toByteArray(Charsets.UTF_8).toList()
+                i++
+            }
+        }
+        return runCatching { String(bytes.toByteArray(), Charsets.UTF_8) }.getOrDefault(value)
+    }
 
     // -- CSV primitives -------------------------------------------------------
 

@@ -11,6 +11,7 @@ import com.tamamusic.domain.model.ListeningEvent
 import com.tamamusic.domain.model.SIGNAL_PLAY
 import com.tamamusic.domain.model.Track
 import com.tamamusic.player.PlayerManager
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -107,7 +108,7 @@ class CollectionViewModel(
             initialValue = null,
         )
 
-    val tracks: StateFlow<List<Track>> = combine(store.libraryFlow, historyStore.eventsFlow) { library, events ->
+    private val storedTracks: StateFlow<List<Track>> = combine(store.libraryFlow, historyStore.eventsFlow) { library, events ->
         val raw = when (kind) {
             CollectionKind.Favorites -> library.favorites
             CollectionKind.Recent -> recentTracks(events)
@@ -125,19 +126,44 @@ class CollectionViewModel(
         initialValue = emptyList(),
     )
 
+    // Optimistic drag order. Stepwise drag indices must apply to a list that
+    // updates synchronously; going through the async store per step/corrupting
+    // the persisted order on multi-position drags. Cleared on commit.
+    private val localOrder = MutableStateFlow<List<Track>?>(null)
+
+    val tracks: StateFlow<List<Track>> = storedTracks
+        .combine(localOrder) { stored, local -> local ?: stored }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList(),
+        )
+
     /**
-     * Reorders the opened playlist: persist first (the UI list follows the
-     * store emission), then sync the live player queue to the same order.
+     * One drag step: applies synchronously to the optimistic local order and
+     * syncs the live player queue. Persistence happens once, on drag end
+     * ([commitReorder]), so intermediate async store emissions can never
+     * scramble the indices of the next step.
      */
-    suspend fun move(fromIndex: Int, toIndex: Int) {
+    fun move(fromIndex: Int, toIndex: Int) {
         val playlistKind = kind as? CollectionKind.Playlist ?: return
-        val current = tracks.value
+        val current = localOrder.value ?: storedTracks.value
         if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) {
             return
         }
-        val orderedIds = reorderTracks(current, fromIndex, toIndex).map { it.id }
-        store.moveInPlaylist(playlistKind.playlistId, fromIndex, toIndex)
-        playerManager?.syncQueueOrder(orderedIds)
+        val reordered = reorderTracks(current, fromIndex, toIndex)
+        localOrder.value = reordered
+        playerManager?.syncQueueOrder(reordered.map { it.id })
+    }
+
+    /** Persists the optimistic drag order in one store edit. */
+    fun commitReorder() {
+        val playlistKind = kind as? CollectionKind.Playlist ?: return
+        val local = localOrder.value ?: return
+        localOrder.value = null
+        viewModelScope.launch {
+            store.reorderPlaylist(playlistKind.playlistId, local.map { it.id })
+        }
     }
 
     fun remove(track: Track) {

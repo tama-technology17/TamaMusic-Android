@@ -9,6 +9,8 @@ import com.tamamusic.data.lyrics.LYRICS_PROVIDER_DESCRIPTORS
 import com.tamamusic.data.lyrics.LyricsManager
 import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.domain.model.LyricsRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,15 +31,22 @@ class LyricsViewModel(
     private val _state = MutableStateFlow<LyricsUiState>(LyricsUiState.Loading)
     val state: StateFlow<LyricsUiState> = _state.asStateFlow()
 
+    private var loadJob: Job? = null
+
     init {
         load()
     }
 
     fun load(forceRefresh: Boolean = false) {
+        // Supersede any slower earlier resolve: only the latest load may
+        // publish, otherwise provider choice/reload races show stale docs.
+        loadJob?.cancel()
         _state.value = LyricsUiState.Loading
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             _state.value = try {
                 LyricsUiState.Ready(manager.resolve(request, forceRefresh = forceRefresh))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) {
                 LyricsUiState.Error(error.message ?: "Lirik tidak ditemukan.")
             }

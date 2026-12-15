@@ -27,9 +27,10 @@ class TrackDataSourceFactory(
     private val streamProvider: StreamProvider,
     private val httpClient: HttpClient,
     private val audioCacheHolder: AudioCacheHolder? = null,
+    private val playbackPosition: SabrPlaybackPosition? = null,
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource =
-        TrackDataSource(streamProvider, httpClient, audioCacheHolder)
+        TrackDataSource(streamProvider, httpClient, audioCacheHolder, playbackPosition)
 }
 
 /**
@@ -43,6 +44,7 @@ internal class TrackDataSource(
     private val streamProvider: StreamProvider,
     private val httpClient: HttpClient,
     private val audioCacheHolder: AudioCacheHolder? = null,
+    private val playbackPosition: SabrPlaybackPosition? = null,
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var upstream: DataSource? = null
@@ -67,14 +69,18 @@ internal class TrackDataSource(
                 }
             }
         } catch (cancelled: CancellationException) {
+            // Wrapped without causes on purpose: PlaybackIOException reaches
+            // ExoPlayer's own error logging with its full cause chain, and
+            // lower-level messages can embed signed URLs. The user-facing
+            // text is already derived above/below at this boundary.
             if (cancelled is TimeoutCancellationException) {
-                throw PlaybackIOException("Waktu habis saat menyiapkan lagu.", cancelled)
+                throw PlaybackIOException("Waktu habis saat menyiapkan lagu.")
             }
-            throw PlaybackIOException("Penyiapan lagu dibatalkan.", cancelled)
+            throw PlaybackIOException("Penyiapan lagu dibatalkan.")
         } catch (error: StreamPlaybackException) {
-            throw PlaybackIOException(error.message ?: ErrorText.UNAVAILABLE, error)
+            throw PlaybackIOException(error.message ?: ErrorText.UNAVAILABLE)
         } catch (error: Throwable) {
-            throw PlaybackIOException(error.toUserMessage(), error)
+            throw PlaybackIOException(error.toUserMessage())
         }
 
         // Summary only — never the signed URL or its headers.
@@ -83,6 +89,16 @@ internal class TrackDataSource(
             "open video=$video kind=${if (resolved is ResolvedStream.Sabr) "sabr" else "direct"} " +
                 "mime=${resolved.mimeType} length=${resolved.contentLengthBytes}",
         )
+        if (video) {
+            VideoDiagnostics.recordOpen(
+                kind = if (resolved is ResolvedStream.Sabr) "sabr" else "direct",
+                poTokenPresent = if (resolved is ResolvedStream.Sabr) {
+                    resolved.bootstrap.poToken != null
+                } else {
+                    null
+                },
+            )
+        }
 
         val source: DataSource = when (resolved) {
             is ResolvedStream.Direct -> {
@@ -109,7 +125,10 @@ internal class TrackDataSource(
                         if (knownLength != null && knownLength > 0L &&
                             dataSpec.length == C.LENGTH_UNSET.toLong()
                         ) {
-                            setLength(knownLength)
+                            // Remaining bytes from this open's position, not
+                            // the full file length (seek re-opens included).
+                            val remaining = knownLength - dataSpec.position
+                            if (remaining > 0L) setLength(remaining)
                         }
                     }
                     .build()
@@ -118,7 +137,7 @@ internal class TrackDataSource(
                     bytesRemaining = cachingSource.open(directSpec)
                 } catch (error: Throwable) {
                     cachingSource.close()
-                    throw PlaybackIOException(error.toUserMessage(), error)
+                    throw PlaybackIOException(error.toUserMessage())
                 }
                 cachingSource
             }
@@ -130,13 +149,14 @@ internal class TrackDataSource(
                     uri = dataSpec.uri,
                     video = video,
                     skipInitialization = sabrInitializationServed,
+                    playbackPosition = playbackPosition,
                 )
                 try {
                     bytesRemaining = sabrDataSource.open(dataSpec)
                     sabrInitializationServed = true
                 } catch (error: Throwable) {
                     sabrDataSource.close()
-                    throw PlaybackIOException(error.toUserMessage(), error)
+                    throw PlaybackIOException(error.toUserMessage())
                 }
                 sabrDataSource
             }

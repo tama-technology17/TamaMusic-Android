@@ -88,8 +88,11 @@ class AudioCacheHolder(context: Context) {
 
     fun wrapDataSource(videoId: String, upstream: DataSource.Factory): DataSource.Factory {
         if (!enabled) return upstream
+        // A broken cache directory must never brick playback: fall back to
+        // the uncached upstream instead of failing every open.
+        val cache = runCatching { cache() }.getOrNull() ?: return upstream
         return CacheDataSource.Factory()
-            .setCache(cache())
+            .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
             .setCacheKeyFactory(VideoIdCacheKeyFactory(videoId))
             .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE or CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)

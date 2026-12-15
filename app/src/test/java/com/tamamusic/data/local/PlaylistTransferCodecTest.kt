@@ -147,6 +147,26 @@ class PlaylistTransferCodecTest {
     }
 
     @Test
+    fun m3uRoundTripKeepsPlusAndNewlinesInMetadata() {
+        val original = listOf(
+            track(
+                title = "Chill +\nRemix",
+                artist = "Earth, Wind & +",
+                album = "Chill +",
+            ),
+        )
+        val parsed = PlaylistTransferCodec.parseM3u(
+            PlaylistTransferCodec.exportM3u("Daftar + Pagi", original),
+        )
+        val playlist = parsed.playlists.single()
+        assertEquals("Daftar + Pagi", playlist.name)
+        val restored = playlist.tracks.single()
+        assertEquals("Chill +\nRemix", restored.title)
+        assertEquals("Earth, Wind & +", restored.artist)
+        assertEquals("Chill +", restored.album)
+    }
+
+    @Test
     fun foreignM3uWithoutTamaMetadataStillImports() {
         val m3u = """
             #EXTM3U

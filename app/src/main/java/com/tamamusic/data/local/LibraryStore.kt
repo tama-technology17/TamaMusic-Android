@@ -1,12 +1,17 @@
 package com.tamamusic.data.local
 
 import android.content.Context
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.Track
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,14 +42,19 @@ class LibraryStore(context: Context) {
     private val dataStore = context.applicationContext.libraryDataStore
 
     val libraryFlow: Flow<LibraryData> =
-        dataStore.data.map { preferences -> decode(preferences[LIBRARY_KEY].orEmpty()) }
+        dataStore.data
+            .catch { error ->
+                if (error is CorruptionException) emit(emptyPreferences()) else throw error
+            }
+            .map { preferences -> decode(preferences[LIBRARY_KEY].orEmpty()) }
+            .flowOn(Dispatchers.Default)
 
     suspend fun library(): LibraryData = libraryFlow.first()
 
     suspend fun toggleFavorite(track: Track): Boolean {
         var nowFavorite = false
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val exists = current.favorites.any { it.id == track.id }
             val favorites = if (exists) {
                 current.favorites.filterNot { it.id == track.id }
@@ -61,7 +71,7 @@ class LibraryStore(context: Context) {
         val playlistId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val playlist = UserPlaylist(
                 id = playlistId,
                 name = name.trim().ifBlank { "Playlist baru" },
@@ -76,7 +86,7 @@ class LibraryStore(context: Context) {
 
     suspend fun renamePlaylist(playlistId: String, name: String) {
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val updated = current.playlists.map { playlist ->
                 if (playlist.id == playlistId) {
                     playlist.copy(
@@ -93,7 +103,7 @@ class LibraryStore(context: Context) {
 
     suspend fun deletePlaylist(playlistId: String) {
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             preferences[LIBRARY_KEY] = encode(
                 current.copy(playlists = current.playlists.filterNot { it.id == playlistId }),
             )
@@ -102,7 +112,7 @@ class LibraryStore(context: Context) {
 
     suspend fun addToPlaylist(playlistId: String, track: Track) {
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val updated = current.playlists.map { playlist ->
                 if (playlist.id == playlistId && playlist.tracks.none { it.id == track.id }) {
                     playlist.copy(
@@ -119,7 +129,7 @@ class LibraryStore(context: Context) {
 
     suspend fun removeFromPlaylist(playlistId: String, trackId: String) {
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val updated = current.playlists.map { playlist ->
                 if (playlist.id == playlistId) {
                     playlist.copy(
@@ -136,7 +146,7 @@ class LibraryStore(context: Context) {
 
     suspend fun moveInPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
         dataStore.edit { preferences ->
-            val current = decode(preferences[LIBRARY_KEY].orEmpty())
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
             val updated = current.playlists.map { playlist ->
                 if (playlist.id == playlistId && fromIndex in playlist.tracks.indices && toIndex in playlist.tracks.indices) {
                     val mutable = playlist.tracks.toMutableList()
@@ -145,6 +155,91 @@ class LibraryStore(context: Context) {
                     playlist.copy(tracks = mutable, updatedAtMs = System.currentTimeMillis())
                 } else {
                     playlist
+                }
+            }
+            preferences[LIBRARY_KEY] = encode(current.copy(playlists = updated))
+        }
+    }
+
+    /** Creates a playlist with [tracks] in a single edit (import path). */
+    suspend fun createPlaylistWithTracks(name: String, tracks: List<Track>): String {
+        val playlistId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val deduped = tracks.distinctBy { it.id }
+        dataStore.edit { preferences ->
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
+            val playlist = UserPlaylist(
+                id = playlistId,
+                name = name.trim().ifBlank { "Playlist baru" },
+                createdAtMs = now,
+                updatedAtMs = now,
+                tracks = deduped,
+            )
+            preferences[LIBRARY_KEY] = encode(current.copy(playlists = current.playlists + playlist))
+        }
+        return playlistId
+    }
+
+    /** Adds every not-yet-present track in one edit; returns how many were added. */
+    suspend fun addTracksToPlaylist(playlistId: String, tracks: List<Track>): Int {
+        var added = 0
+        dataStore.edit { preferences ->
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
+            val updated = current.playlists.map { playlist ->
+                if (playlist.id != playlistId) {
+                    playlist
+                } else {
+                    val existingIds = playlist.tracks.map { it.id }.toSet()
+                    val fresh = tracks.filter { it.id !in existingIds }.distinctBy { it.id }
+                    added = fresh.size
+                    if (fresh.isEmpty()) {
+                        playlist
+                    } else {
+                        playlist.copy(
+                            tracks = playlist.tracks + fresh,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    }
+                }
+            }
+            preferences[LIBRARY_KEY] = encode(current.copy(playlists = updated))
+        }
+        return added
+    }
+
+    /** Unions [tracks] into favorites (never toggles off); returns added count. */
+    suspend fun ensureFavorites(tracks: List<Track>): Int {
+        var added = 0
+        dataStore.edit { preferences ->
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
+            val existingIds = current.favorites.map { it.id }.toSet()
+            val fresh = tracks.filter { it.id !in existingIds }.distinctBy { it.id }
+            added = fresh.size
+            preferences[LIBRARY_KEY] = encode(
+                current.copy(favorites = fresh + current.favorites),
+            )
+        }
+        return added
+    }
+
+    /** Replaces a playlist's order with [orderedIds] in a single edit. */
+    suspend fun reorderPlaylist(playlistId: String, orderedIds: List<String>) {
+        dataStore.edit { preferences ->
+            val current = decodeOrNull(preferences[LIBRARY_KEY].orEmpty()) ?: return@edit
+            val updated = current.playlists.map { playlist ->
+                if (playlist.id != playlistId) {
+                    playlist
+                } else {
+                    val byId = playlist.tracks.associateBy { it.id }
+                    val reordered = orderedIds.mapNotNull { byId[it] }
+                    if (reordered.size == playlist.tracks.size) {
+                        playlist.copy(
+                            tracks = reordered,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    } else {
+                        playlist
+                    }
                 }
             }
             preferences[LIBRARY_KEY] = encode(current.copy(playlists = updated))
@@ -173,7 +268,14 @@ class LibraryStore(context: Context) {
             .toString()
     }
 
-    private fun decode(raw: String): LibraryData {
+    private fun decode(raw: String): LibraryData = decodeOrNull(raw) ?: LibraryData()
+
+    /**
+     * Null only when a non-blank blob fails to parse. Write paths bail out on
+     * null instead of encoding over the unreadable blob, which would
+     * permanently destroy the library after a one-off corruption event.
+     */
+    private fun decodeOrNull(raw: String): LibraryData? {
         if (raw.isBlank()) return LibraryData()
         return try {
             val root = JSONObject(raw)
@@ -208,7 +310,7 @@ class LibraryStore(context: Context) {
             }
             LibraryData(playlists = playlists, favorites = favorites)
         } catch (_: Exception) {
-            LibraryData()
+            null
         }
     }
 

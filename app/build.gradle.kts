@@ -33,8 +33,8 @@ android {
         applicationId = "com.tamamusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.6.3"
+        versionCode = 6
+        versionName = "1.6.4"
 
         vectorDrawables {
             useSupportLibrary = true

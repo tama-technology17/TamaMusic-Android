@@ -8,10 +8,13 @@ import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.domain.model.LyricsLine
 import com.tamamusic.domain.model.LyricsSyncLevel
 import com.tamamusic.domain.model.LyricsWord
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -84,8 +87,10 @@ class LyricsStore internal constructor(
 
     private val dataStore = context.applicationContext.lyricsDataStore
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val preferencesFlow: Flow<LyricsPreferences> =
-        dataStore.data.map { preferences -> decodePreferences(preferences[PREFERENCES_KEY].orEmpty()) }
+        dataStore.data.orEmptyOnCorruption().map { preferences -> decodePreferences(preferences[PREFERENCES_KEY].orEmpty()) }
 
     suspend fun preferences(): LyricsPreferences = preferencesFlow.first()
 
@@ -139,7 +144,9 @@ class LyricsStore internal constructor(
             runCatching {
                 cacheDir.mkdirs()
                 val file = documentFile(document.trackId, document.providerId)
-                val tmp = File(cacheDir, file.name + ".tmp")
+                // Unique tmp name: concurrent saves for the same key (dedup
+                // races upstream) must not interleave writes into one file.
+                val tmp = File(cacheDir, file.name + "." + UUID.randomUUID().toString() + ".tmp")
                 tmp.writeText(encodeDocument(document).toString())
                 if (!tmp.renameTo(file)) {
                     tmp.copyTo(file, overwrite = true)
@@ -179,7 +186,7 @@ class LyricsStore internal constructor(
     // -- Negative cache -----------------------------------------------------
 
     suspend fun negativeMark(trackId: String): Long? {
-        val raw = dataStore.data.first()[NEGATIVE_KEY].orEmpty()
+        val raw = dataStore.data.orEmptyOnCorruption().first()[NEGATIVE_KEY].orEmpty()
         if (raw.isBlank()) return null
         return try {
             val map = JSONObject(raw)
@@ -210,7 +217,7 @@ class LyricsStore internal constructor(
     }
 
     suspend fun clearNegative(trackId: String) {
-        val raw = dataStore.data.first()[NEGATIVE_KEY].orEmpty()
+        val raw = dataStore.data.orEmptyOnCorruption().first()[NEGATIVE_KEY].orEmpty()
         if (raw.isBlank()) return
         dataStore.edit { preferences ->
             val current = preferences[NEGATIVE_KEY].orEmpty()
@@ -230,7 +237,26 @@ class LyricsStore internal constructor(
     suspend fun updatePreferences(transform: (LyricsPreferences) -> LyricsPreferences) {
         dataStore.edit { preferences ->
             val current = decodePreferences(preferences[PREFERENCES_KEY].orEmpty())
-            preferences[PREFERENCES_KEY] = encodePreferences(transform(current))
+            preferences[PREFERENCES_KEY] = encodePreferences(trimPerTrackMaps(transform(current)))
+        }
+    }
+
+    /** Bounds per-track preference maps so the blob cannot grow forever. */
+    private fun trimPerTrackMaps(preferences: LyricsPreferences): LyricsPreferences {
+        fun <V> Map<String, V>.capped(): Map<String, V> =
+            if (size <= MAX_PER_TRACK_PREFERENCES) {
+                this
+            } else {
+                entries.drop(size - MAX_PER_TRACK_PREFERENCES).associateBy({ it.key }, { it.value })
+            }
+        val overrides = preferences.perTrackOverrides.capped()
+        val offsets = preferences.perTrackOffsetsMs.capped()
+        return if (overrides === preferences.perTrackOverrides &&
+            offsets === preferences.perTrackOffsetsMs
+        ) {
+            preferences
+        } else {
+            preferences.copy(perTrackOverrides = overrides, perTrackOffsetsMs = offsets)
         }
     }
 
@@ -308,13 +334,15 @@ class LyricsStore internal constructor(
 
     private fun touchFileAsync(trackId: String, providerId: String) {
         // Cheap mtime bump so the file-cap LRU treats hot songs as recent.
-        // Runs on the caller's thread but is a single stat+utime; misses are fine.
-        runCatching {
-            val file = documentFile(trackId, providerId)
-            if (file.exists()) {
-                val now = System.currentTimeMillis()
-                if (now - file.lastModified() > TOUCH_INTERVAL_MS) {
-                    file.setLastModified(now)
+        // Disk stats must not run on the caller's (often main) thread.
+        ioScope.launch {
+            runCatching {
+                val file = documentFile(trackId, providerId)
+                if (file.exists()) {
+                    val now = System.currentTimeMillis()
+                    if (now - file.lastModified() > TOUCH_INTERVAL_MS) {
+                        file.setLastModified(now)
+                    }
                 }
             }
         }
@@ -345,7 +373,7 @@ class LyricsStore internal constructor(
         migrateMutex.withLock {
             if (migrated) return
             try {
-                val raw = dataStore.data.first()[DOCUMENTS_KEY].orEmpty()
+                val raw = dataStore.data.orEmptyOnCorruption().first()[DOCUMENTS_KEY].orEmpty()
                 if (raw.isNotBlank()) {
                     val legacy = decodeDocuments(raw)
                     if (legacy.isNotEmpty()) {
@@ -571,6 +599,7 @@ class LyricsStore internal constructor(
         const val MAX_CACHED_DOCUMENTS = 200
         const val MAX_MEMORY_DOCUMENTS = 60
         const val MAX_NEGATIVE_MARKS = 500
+        const val MAX_PER_TRACK_PREFERENCES = 512
         const val NEGATIVE_TTL_MS = 7L * 24L * 60L * 60L * 1_000L
         private const val TOUCH_INTERVAL_MS = 60_000L
     }

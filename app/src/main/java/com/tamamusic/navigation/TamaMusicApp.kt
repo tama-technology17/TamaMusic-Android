@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -124,11 +125,21 @@ fun TamaMusicApp(container: AppContainer) {
         }
     }
 
+    val playerOpenState = rememberUpdatedState(playerOpen)
+
     LaunchedEffect(playerState.errorMessage) {
         val message = playerState.errorMessage
         if (message != null && !playerOpen) {
             snackbarHostState.showSnackbar(message)
-            playerManager.dismissError()
+            // Opening the player dismisses the snackbar (effect below); that
+            // return must not clear the error the player may still offer to
+            // retry. Only dismiss when the player is closed and the message
+            // is still the one that was shown.
+            if (!playerOpenState.value &&
+                playerManager.state.value.errorMessage == message
+            ) {
+                playerManager.dismissError()
+            }
         }
     }
 
@@ -524,10 +535,14 @@ fun TamaMusicApp(container: AppContainer) {
                 onDismiss = { playerAboutTrack = null },
                 onArtistClick = { artistId ->
                     playerAboutTrack = null
+                    // Close the full-screen player first; otherwise the
+                    // destination mounts invisibly underneath its overlay.
+                    playerOpen = false
                     navController.navigate("artist/$artistId")
                 },
                 onAlbumClick = { albumId ->
                     playerAboutTrack = null
+                    playerOpen = false
                     navController.navigate("album/$albumId")
                 },
             )

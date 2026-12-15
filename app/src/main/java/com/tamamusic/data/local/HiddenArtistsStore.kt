@@ -32,7 +32,7 @@ class HiddenArtistsStore(context: Context) {
     private val dataStore = context.applicationContext.hiddenArtistsDataStore
 
     val hiddenFlow: Flow<List<HiddenArtist>> =
-        dataStore.data.map { decode(it[HIDDEN_KEY].orEmpty()) }
+        dataStore.data.orEmptyOnCorruption().map { decode(it[HIDDEN_KEY].orEmpty()) }
 
     suspend fun hidden(): List<HiddenArtist> = hiddenFlow.first()
 

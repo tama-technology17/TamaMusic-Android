@@ -23,11 +23,11 @@ class ListeningHistoryStore(context: Context) {
     private val dataStore = context.applicationContext.listeningDataStore
 
     val eventsFlow: Flow<List<ListeningEvent>> =
-        dataStore.data.map { preferences -> decode(preferences[HISTORY_KEY].orEmpty()) }
+        dataStore.data.orEmptyOnCorruption().map { preferences -> decode(preferences[HISTORY_KEY].orEmpty()) }
 
     /** Monotonic version bumped on every write; used for refresh dirty-checks. */
     val versionFlow: Flow<Int> =
-        dataStore.data.map { preferences -> preferences[VERSION_KEY] ?: 0 }
+        dataStore.data.orEmptyOnCorruption().map { preferences -> preferences[VERSION_KEY] ?: 0 }
 
     suspend fun events(): List<ListeningEvent> = eventsFlow.first()
 

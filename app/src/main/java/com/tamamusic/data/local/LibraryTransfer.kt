@@ -114,21 +114,19 @@ class LibraryTransfer(
                 val uniqueName = PlaylistTransferCodec.uniquePlaylistName(
                     destination.name, existingNames,
                 )
-                val playlistId = libraryStore.createPlaylist(uniqueName)
-                enriched.forEach { libraryStore.addToPlaylist(playlistId, it) }
+                libraryStore.createPlaylistWithTracks(uniqueName, enriched)
                 created = 1
-                importedCount = enriched.size
+                importedCount = enriched.distinctBy { it.id }.size
             }
             is ImportDestination.ExistingPlaylist -> {
-                enriched.forEach { libraryStore.addToPlaylist(destination.playlistId, it) }
-                importedCount = enriched.size
+                importedCount = if (destination.playlistId.isBlank()) {
+                    0
+                } else {
+                    libraryStore.addTracksToPlaylist(destination.playlistId, enriched)
+                }
             }
             ImportDestination.Favorites -> {
-                val existing = libraryStore.library().favorites.map { it.id }.toSet()
-                enriched.filter { it.id !in existing }.forEach { track ->
-                    libraryStore.toggleFavorite(track)
-                }
-                importedCount = enriched.count { it.id !in existing }
+                importedCount = libraryStore.ensureFavorites(enriched)
             }
         }
 

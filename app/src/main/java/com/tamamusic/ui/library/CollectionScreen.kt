@@ -163,6 +163,11 @@ fun CollectionScreen(
             viewModel.move(fromIndex, toIndex)
         }
     }
+    LaunchedEffect(reorderableState.isAnyItemDragging) {
+        if (!reorderableState.isAnyItemDragging) {
+            viewModel.commitReorder()
+        }
+    }
 
     LazyColumn(
         state = lazyListState,
