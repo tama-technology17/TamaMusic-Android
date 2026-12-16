@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
+import com.tamamusic.data.download.OfflineStore
 import com.tamamusic.data.local.DetailCacheStore
 import com.tamamusic.data.local.HomeCacheStore
 import com.tamamusic.data.local.ImportDestination
@@ -52,6 +53,8 @@ data class CacheStats(
     val metadataCount: Int = 0,
     val audioBytes: Long = 0L,
     val audioMaxBytes: Long = 0L,
+    val downloadsBytes: Long = 0L,
+    val downloadsCount: Int = 0,
 )
 
 class SettingsViewModel(
@@ -67,6 +70,7 @@ class SettingsViewModel(
     private val audioCacheHolder: AudioCacheHolder,
     private val imageCacheSizeBytes: suspend () -> Long,
     private val clearImageCacheOp: suspend () -> Unit,
+    private val offlineStore: OfflineStore? = null,
 ) : ViewModel() {
 
     val personalizationEnabled: StateFlow<Boolean> = preferencesStore.personalizationFlow.stateIn(
@@ -305,6 +309,7 @@ class SettingsViewModel(
     fun refreshCacheStats() {
         viewModelScope.launch {
             val stats = withContext(Dispatchers.IO) {
+                val downloads = offlineStore?.entries?.value.orEmpty()
                 CacheStats(
                     imageBytes = runCatching { imageCacheSizeBytes() }.getOrDefault(0L),
                     lyricsBytes = runCatching { lyricsStore.cachedBytes() }.getOrDefault(0L),
@@ -318,6 +323,8 @@ class SettingsViewModel(
                     }.getOrDefault(0),
                     audioBytes = runCatching { audioCacheHolder.cacheSpaceBytes() }.getOrDefault(0L),
                     audioMaxBytes = audioCacheHolder.configuredMaxBytes(),
+                    downloadsBytes = downloads.sumOf { it.sizeBytes },
+                    downloadsCount = downloads.size,
                 )
             }
             _cacheStats.value = stats
@@ -341,6 +348,13 @@ class SettingsViewModel(
     fun clearAudioCache() {
         viewModelScope.launch {
             runCatching { audioCacheHolder.clear() }
+            refreshCacheStats()
+        }
+    }
+
+    fun clearDownloads() {
+        viewModelScope.launch {
+            runCatching { offlineStore?.clearAll() }
             refreshCacheStats()
         }
     }
@@ -383,6 +397,7 @@ class SettingsViewModel(
             audioCacheHolder: AudioCacheHolder,
             imageCacheSizeBytes: suspend () -> Long,
             clearImageCacheOp: suspend () -> Unit,
+            offlineStore: OfflineStore? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -399,6 +414,7 @@ class SettingsViewModel(
                     audioCacheHolder,
                     imageCacheSizeBytes,
                     clearImageCacheOp,
+                    offlineStore,
                 ) as T
         }
     }

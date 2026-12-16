@@ -225,7 +225,7 @@ fun TamaMusicApp(container: AppContainer) {
     }
 
     val bottomRoute = when (currentRoute) {
-        "library", "favorites", "recent", "mostPlayed", "stats", "settings" -> "library"
+        "library", "favorites", "recent", "mostPlayed", "downloads", "stats", "settings" -> "library"
         else -> when {
             currentRoute.startsWith("playlist/") -> "library"
             currentRoute.startsWith("chart/") -> "home"
@@ -344,6 +344,7 @@ fun TamaMusicApp(container: AppContainer) {
                             onRecentClick = { navController.navigate("recent") },
                             onMostPlayedClick = { navController.navigate("mostPlayed") },
                             onStatsClick = { navController.navigate("stats") },
+                            onDownloadsClick = { navController.navigate("downloads") },
                             onPlaylistClick = { playlistId -> navController.navigate("playlist/$playlistId") },
                             onSettingsClick = { navController.navigate("settings") },
                         )
@@ -372,6 +373,16 @@ fun TamaMusicApp(container: AppContainer) {
                         CollectionScreen(
                             container = container,
                             kind = CollectionKind.MostPlayed,
+                            onBack = { navController.popBackStack() },
+                            onPlay = onPlay,
+                            currentTrackId = playerState.currentTrack?.id,
+                            isPlaying = playerState.isPlaying,
+                        )
+                    }
+                    composable("downloads") {
+                        CollectionScreen(
+                            container = container,
+                            kind = CollectionKind.Downloads,
                             onBack = { navController.popBackStack() },
                             onPlay = onPlay,
                             currentTrackId = playerState.currentTrack?.id,

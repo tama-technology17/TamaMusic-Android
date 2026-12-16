@@ -70,6 +70,7 @@ import com.tamamusic.ui.theme.Ink
 import com.tamamusic.ui.theme.Muted
 import com.tamamusic.ui.theme.TamaMotion
 import com.tamamusic.ui.theme.TamaRadius
+import com.tamamusic.util.formatBytes
 import com.tamamusic.util.formatListeningDuration
 import java.text.DateFormat
 import java.util.Date
@@ -82,6 +83,7 @@ fun LibraryScreen(
     onRecentClick: () -> Unit,
     onMostPlayedClick: () -> Unit,
     onStatsClick: () -> Unit,
+    onDownloadsClick: () -> Unit,
     onPlaylistClick: (String) -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -97,6 +99,7 @@ fun LibraryScreen(
     val recent by viewModel.recentTracks.collectAsStateWithLifecycle()
     val mostPlayed by viewModel.mostPlayedTracks.collectAsStateWithLifecycle()
     val weekListenedMs by viewModel.weekListenedMs.collectAsStateWithLifecycle()
+    val downloads by container.offlineStore.entries.collectAsStateWithLifecycle(emptyList())
 
     val sortedPlaylists = remember(library.playlists) {
         library.playlists.sortedByDescending { it.updatedAtMs }
@@ -158,6 +161,14 @@ fun LibraryScreen(
                 StatsEntryCard(
                     weekListenedMs = weekListenedMs,
                     onClick = onStatsClick,
+                )
+            }
+
+            item(key = "downloads-entry") {
+                DownloadsEntryCard(
+                    count = downloads.size,
+                    bytes = downloads.sumOf { it.sizeBytes },
+                    onClick = onDownloadsClick,
                 )
             }
 
@@ -541,6 +552,61 @@ private fun StatsEntryCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_forward),
+                contentDescription = null,
+                tint = Gold,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadsEntryCard(
+    count: Int,
+    bytes: Long,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    GlassPanel(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScale(interaction)
+            .clickableWithoutRipple(interaction, onClick),
+        shape = RoundedCornerShape(TamaRadius.lg),
+        borderColor = Hairline,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                painter = painterResource(R.drawable.ic_download),
+                contentDescription = null,
+                tint = Gold,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(13.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.downloads_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Cream,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (count > 0) {
+                        "${stringResource(R.string.home_songs_count, count)} · ${formatBytes(bytes)}"
+                    } else {
+                        stringResource(R.string.downloads_empty_hint)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
             Icon(
                 painter = painterResource(R.drawable.ic_arrow_forward),
                 contentDescription = null,

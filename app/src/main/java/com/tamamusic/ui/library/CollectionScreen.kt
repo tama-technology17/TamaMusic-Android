@@ -5,6 +5,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.tamamusic.R
+import com.tamamusic.data.download.DownloadStatus
 import com.tamamusic.di.AppContainer
 import com.tamamusic.domain.model.Track
 import com.tamamusic.ui.components.ArtworkMosaic
@@ -68,6 +71,7 @@ import com.tamamusic.ui.components.DeleteDialog
 import com.tamamusic.ui.components.GlassIconButton
 import com.tamamusic.ui.components.GhostPillButton
 import com.tamamusic.ui.components.GoldPillButton
+import com.tamamusic.ui.components.LocalDownloadedIds
 import com.tamamusic.ui.components.LocalFavoriteIds
 import com.tamamusic.ui.components.LocalTrackActions
 import com.tamamusic.ui.components.SectionEyebrow
@@ -106,10 +110,12 @@ fun CollectionScreen(
             kind,
             container.trackCacheStore,
             container.playerManager,
+            container.offlineStore,
         ),
     )
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val playlist by viewModel.playlistState.collectAsStateWithLifecycle()
+    val downloadStatuses by viewModel.downloadStatuses.collectAsStateWithLifecycle()
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
@@ -124,23 +130,36 @@ fun CollectionScreen(
         tracks
     }
     val favoriteIds = LocalFavoriteIds.current
+    val downloadedIds = LocalDownloadedIds.current
+    // Bulk download UI: active while any track of this collection is queued
+    // or downloading; the count is how many are already saved.
+    val hasActiveDownload = tracks.any { track ->
+        when (downloadStatuses[track.id]) {
+            DownloadStatus.Queued, is DownloadStatus.Running -> true
+            else -> false
+        }
+    }
+    val downloadedCount = tracks.count { it.id in downloadedIds }
 
     val title = when (kind) {
         CollectionKind.Favorites -> stringResource(R.string.library_favorites)
         CollectionKind.Recent -> stringResource(R.string.library_recent)
         CollectionKind.MostPlayed -> stringResource(R.string.library_most_played)
+        CollectionKind.Downloads -> stringResource(R.string.downloads_title)
         is CollectionKind.Playlist -> playlist?.name ?: stringResource(R.string.library_my_playlists)
     }
     val eyebrow = when (kind) {
         CollectionKind.Favorites -> stringResource(R.string.collection_eyebrow_favorites)
         CollectionKind.Recent -> stringResource(R.string.collection_eyebrow_recent)
         CollectionKind.MostPlayed -> stringResource(R.string.collection_eyebrow_most_played)
+        CollectionKind.Downloads -> stringResource(R.string.downloads_eyebrow)
         is CollectionKind.Playlist -> stringResource(R.string.collection_eyebrow_playlist)
     }
     val sourceTag = when (kind) {
         CollectionKind.Favorites -> "favorites"
         CollectionKind.Recent -> "recent"
         CollectionKind.MostPlayed -> "most_played"
+        CollectionKind.Downloads -> "downloads"
         is CollectionKind.Playlist -> "playlist"
     }
     val globalActions = LocalTrackActions.current
@@ -150,6 +169,13 @@ fun CollectionScreen(
             { track -> pendingRemoveTrack = track }
         } else {
             null
+        },
+        // On the Downloads screen "Hapus unduhan" is the collection's remove
+        // action, so it asks for confirmation instead of deleting on the spot.
+        onToggleDownload = if (kind == CollectionKind.Downloads) {
+            { track -> pendingRemoveTrack = track }
+        } else {
+            globalActions?.onToggleDownload
         },
     )
 
@@ -183,6 +209,24 @@ fun CollectionScreen(
                 tracks = tracks,
                 listState = lazyListState,
                 isPlaylist = kind is CollectionKind.Playlist,
+                // Download-all belongs to the user's own collections; Recent
+                // and MostPlayed are derived lists.
+                bulkDownloadLabel = when (kind) {
+                    CollectionKind.Favorites, is CollectionKind.Playlist ->
+                        if (tracks.isEmpty()) {
+                            null
+                        } else if (hasActiveDownload) {
+                            stringResource(
+                                R.string.collection_downloading,
+                                downloadedCount,
+                                tracks.size,
+                            )
+                        } else {
+                            stringResource(R.string.collection_download_all)
+                        }
+                    else -> null
+                },
+                onBulkDownload = { viewModel.downloadAll(tracks) },
                 onBack = onBack,
                 menuExpanded = menuExpanded,
                 onMenuClick = { menuExpanded = true },
@@ -209,11 +253,19 @@ fun CollectionScreen(
 
         if (tracks.isEmpty()) {
             item(key = "collection-empty") {
-                CenteredMessage(
-                    title = stringResource(R.string.collection_empty),
-                    body = "",
-                    iconRes = R.drawable.ic_music_note,
-                )
+                if (kind == CollectionKind.Downloads) {
+                    CenteredMessage(
+                        title = stringResource(R.string.downloads_empty),
+                        body = stringResource(R.string.downloads_empty_hint),
+                        iconRes = R.drawable.ic_download,
+                    )
+                } else {
+                    CenteredMessage(
+                        title = stringResource(R.string.collection_empty),
+                        body = "",
+                        iconRes = R.drawable.ic_music_note,
+                    )
+                }
             }
         } else {
             item(key = "collection-count") {
@@ -372,13 +424,21 @@ fun CollectionScreen(
     }
 
     pendingRemoveTrack?.let { track ->
+        val removingDownload = kind == CollectionKind.Downloads
         DeleteDialog(
-            title = stringResource(R.string.playlist_remove_confirm_title),
-            body = stringResource(
-                R.string.playlist_remove_confirm_body,
-                track.title,
-                track.artist,
+            title = stringResource(
+                if (removingDownload) R.string.downloads_remove_title
+                else R.string.playlist_remove_confirm_title,
             ),
+            body = if (removingDownload) {
+                stringResource(R.string.downloads_remove_body, track.title)
+            } else {
+                stringResource(
+                    R.string.playlist_remove_confirm_body,
+                    track.title,
+                    track.artist,
+                )
+            },
             confirmLabel = stringResource(R.string.common_delete),
             onDismiss = { pendingRemoveTrack = null },
             onConfirm = {
@@ -551,6 +611,8 @@ private fun CollectionHero(
     tracks: List<Track>,
     listState: LazyListState,
     isPlaylist: Boolean,
+    bulkDownloadLabel: String?,
+    onBulkDownload: () -> Unit,
     onBack: () -> Unit,
     menuExpanded: Boolean,
     onMenuClick: () -> Unit,
@@ -681,7 +743,12 @@ private fun CollectionHero(
             )
             if (tracks.isNotEmpty()) {
                 Spacer(Modifier.height(15.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                // Three pills can exceed a narrow phone: scroll instead of
+                // clipping the last action.
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
                     GoldPillButton(
                         text = stringResource(R.string.collection_play_all),
                         onClick = onPlayAll,
@@ -694,6 +761,14 @@ private fun CollectionHero(
                         iconRes = R.drawable.ic_shuffle,
                         compact = true,
                     )
+                    bulkDownloadLabel?.let { label ->
+                        GhostPillButton(
+                            text = label,
+                            onClick = onBulkDownload,
+                            iconRes = R.drawable.ic_download,
+                            compact = true,
+                        )
+                    }
                 }
             }
         }

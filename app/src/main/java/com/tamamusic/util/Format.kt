@@ -38,3 +38,16 @@ fun formatMillis(millis: Long): String {
         String.format(Locale.US, "%d:%02d", minutes, seconds)
     }
 }
+
+/** Human byte size: "812 B", "4.2 MB", "1.1 GB". */
+fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    var value = bytes.toDouble()
+    var unit = "B"
+    for (next in listOf("KB", "MB", "GB")) {
+        value /= 1024.0
+        unit = next
+        if (value < 1024.0) break
+    }
+    return String.format(Locale.US, "%.1f %s", value, unit)
+}

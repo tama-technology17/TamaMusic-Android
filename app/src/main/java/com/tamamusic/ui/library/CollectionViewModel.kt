@@ -3,6 +3,9 @@ package com.tamamusic.ui.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.tamamusic.data.download.DownloadStatus
+import com.tamamusic.data.download.OfflineStore
+import com.tamamusic.data.download.OfflineTrack
 import com.tamamusic.data.local.LibraryData
 import com.tamamusic.data.local.LibraryStore
 import com.tamamusic.data.local.ListeningHistoryStore
@@ -24,6 +27,7 @@ sealed interface CollectionKind {
     data object Favorites : CollectionKind
     data object Recent : CollectionKind
     data object MostPlayed : CollectionKind
+    data object Downloads : CollectionKind
     data class Playlist(val playlistId: String) : CollectionKind
 }
 
@@ -90,6 +94,7 @@ class CollectionViewModel(
     private val kind: CollectionKind,
     private val trackCacheStore: TrackCacheStore? = null,
     private val playerManager: PlayerManager? = null,
+    private val offlineStore: OfflineStore? = null,
 ) : ViewModel() {
 
     val libraryState: StateFlow<LibraryData> = store.libraryFlow.stateIn(
@@ -109,11 +114,22 @@ class CollectionViewModel(
             initialValue = null,
         )
 
-    private val storedTracks: StateFlow<List<Track>> = combine(store.libraryFlow, historyStore.eventsFlow) { library, events ->
+    /** Live queue state, so bulk download UI can show progress. */
+    val downloadStatuses: StateFlow<Map<String, DownloadStatus>> =
+        offlineStore?.statuses ?: MutableStateFlow(emptyMap())
+
+    private val storedTracks: StateFlow<List<Track>> = combine(
+        store.libraryFlow,
+        historyStore.eventsFlow,
+        offlineStore?.entries ?: MutableStateFlow<List<OfflineTrack>>(emptyList()),
+    ) { library, events, downloads ->
         val raw = when (kind) {
             CollectionKind.Favorites -> library.favorites
             CollectionKind.Recent -> recentTracks(events)
             CollectionKind.MostPlayed -> mostPlayedTracks(events)
+            // Newest download first: the track just saved is the one the user
+            // is most likely looking for.
+            CollectionKind.Downloads -> downloads.asReversed().map { it.track }
             is CollectionKind.Playlist -> library.playlists
                 .firstOrNull { it.id == kind.playlistId }?.tracks.orEmpty()
         }
@@ -178,8 +194,18 @@ class CollectionViewModel(
     }
 
     fun remove(track: Track) {
-        val playlistKind = kind as? CollectionKind.Playlist ?: return
-        viewModelScope.launch { store.removeFromPlaylist(playlistKind.playlistId, track.id) }
+        when (kind) {
+            is CollectionKind.Playlist ->
+                viewModelScope.launch { store.removeFromPlaylist(kind.playlistId, track.id) }
+            CollectionKind.Downloads ->
+                viewModelScope.launch { offlineStore?.remove(track.id) }
+            else -> Unit
+        }
+    }
+
+    /** Queues [tracks] for offline download; already saved ones are skipped. */
+    fun downloadAll(tracks: List<Track>) {
+        offlineStore?.enqueue(tracks)
     }
 
     fun rename(name: String) {
@@ -202,10 +228,18 @@ class CollectionViewModel(
             kind: CollectionKind,
             trackCacheStore: TrackCacheStore? = null,
             playerManager: PlayerManager? = null,
+            offlineStore: OfflineStore? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                CollectionViewModel(store, historyStore, kind, trackCacheStore, playerManager) as T
+                CollectionViewModel(
+                    store,
+                    historyStore,
+                    kind,
+                    trackCacheStore,
+                    playerManager,
+                    offlineStore,
+                ) as T
         }
     }
 }

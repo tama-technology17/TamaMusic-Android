@@ -66,13 +66,13 @@ import com.tamamusic.data.local.ImportPreviewRow
 import com.tamamusic.data.local.PlaylistTransferCodec
 import com.tamamusic.data.local.TransferFormat
 import com.tamamusic.domain.model.Track
+import com.tamamusic.util.formatBytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
-import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -102,6 +102,7 @@ fun SettingsScreen(
                 runCatching { appContext.imageLoader.memoryCache?.clear() }
                 runCatching { appContext.imageLoader.diskCache?.clear() }
             },
+            offlineStore = container.offlineStore,
         ),
     )
     val personalizationEnabled by viewModel.personalizationEnabled.collectAsStateWithLifecycle()
@@ -803,8 +804,8 @@ fun SettingsScreen(
                     Text(
                         text = stringResource(
                             R.string.settings_audio_cache_usage,
-                            formatCacheBytes(cacheStats.audioBytes),
-                            formatCacheBytes(AudioCacheSize.fromBytes(audioCacheMaxBytes).bytes),
+                            formatBytes(cacheStats.audioBytes),
+                            formatBytes(AudioCacheSize.fromBytes(audioCacheMaxBytes).bytes),
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = Muted,
@@ -821,29 +822,40 @@ fun SettingsScreen(
             item(key = "cache-stats") {
                 SettingsCard {
                     CacheStatRow(
+                        title = stringResource(R.string.settings_downloads_title),
+                        detail = if (cacheStats.downloadsCount > 0) {
+                            "${stringResource(R.string.home_songs_count, cacheStats.downloadsCount)} · ${formatBytes(cacheStats.downloadsBytes)}"
+                        } else {
+                            stringResource(R.string.settings_downloads_body)
+                        },
+                        showClear = cacheStats.downloadsCount > 0,
+                        onClear = { cacheConfirmTarget = "downloads" },
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    CacheStatRow(
                         title = stringResource(R.string.settings_cache_images),
-                        detail = formatCacheBytes(cacheStats.imageBytes),
+                        detail = formatBytes(cacheStats.imageBytes),
                         showClear = cacheStats.imageBytes > 0L,
                         onClear = { cacheConfirmTarget = "images" },
                     )
                     Spacer(Modifier.height(14.dp))
                     CacheStatRow(
                         title = stringResource(R.string.settings_cache_lyrics),
-                        detail = "${cacheStats.lyricsCount} · ${formatCacheBytes(cacheStats.lyricsBytes)}",
+                        detail = "${cacheStats.lyricsCount} · ${formatBytes(cacheStats.lyricsBytes)}",
                         showClear = cacheStats.lyricsCount > 0,
                         onClear = { cacheConfirmTarget = "lyrics" },
                     )
                     Spacer(Modifier.height(14.dp))
                     CacheStatRow(
                         title = stringResource(R.string.settings_cache_metadata),
-                        detail = "${stringResource(R.string.home_songs_count, cacheStats.metadataCount)} · ${formatCacheBytes(cacheStats.metadataBytes)}",
+                        detail = "${stringResource(R.string.home_songs_count, cacheStats.metadataCount)} · ${formatBytes(cacheStats.metadataBytes)}",
                         showClear = cacheStats.metadataCount > 0,
                         onClear = { cacheConfirmTarget = "metadata" },
                     )
                     Spacer(Modifier.height(14.dp))
                     CacheStatRow(
                         title = stringResource(R.string.settings_cache_audio_saved),
-                        detail = formatCacheBytes(cacheStats.audioBytes),
+                        detail = formatBytes(cacheStats.audioBytes),
                         showClear = cacheStats.audioBytes > 0L,
                         onClear = { cacheConfirmTarget = "audio" },
                     )
@@ -876,11 +888,16 @@ fun SettingsScreen(
             "lyrics" -> stringResource(R.string.settings_cache_lyrics)
             "audio" -> stringResource(R.string.settings_cache_audio_saved)
             "metadata" -> stringResource(R.string.settings_cache_metadata)
+            "downloads" -> stringResource(R.string.downloads_clear_title)
             else -> stringResource(R.string.settings_cache_clear_all)
         }
         ConfirmDialog(
             title = title,
-            body = stringResource(R.string.settings_cache_clear_body),
+            body = if (target == "downloads") {
+                stringResource(R.string.downloads_clear_body)
+            } else {
+                stringResource(R.string.settings_cache_clear_body)
+            },
             confirmLabel = stringResource(R.string.common_delete),
             onDismiss = { cacheConfirmTarget = null },
             onConfirm = {
@@ -889,6 +906,7 @@ fun SettingsScreen(
                     "lyrics" -> viewModel.clearLyricsCache()
                     "audio" -> viewModel.clearAudioCache()
                     "metadata" -> viewModel.clearMetadataCache()
+                    "downloads" -> viewModel.clearDownloads()
                     else -> viewModel.clearAllCaches()
                 }
                 cacheConfirmTarget = null
@@ -1127,14 +1145,4 @@ private fun CacheStatRow(
     }
 }
 
-private fun formatCacheBytes(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    var value = bytes.toDouble()
-    var unit = "B"
-    for (next in listOf("KB", "MB", "GB")) {
-        value /= 1024.0
-        unit = next
-        if (value < 1024.0) break
-    }
-    return String.format(Locale.US, "%.1f %s", value, unit)
-}
+
