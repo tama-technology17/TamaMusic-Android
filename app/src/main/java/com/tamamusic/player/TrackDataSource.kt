@@ -64,13 +64,17 @@ internal class TrackDataSource(
     override fun open(dataSpec: DataSpec): Long {
         transferInitializing(dataSpec)
         val video = dataSpec.uri.scheme == VIDEO_SCHEME
+        // Video mode marks its audio item with `?video=1`: that audio must come
+        // from the same network resolution as the video (the MV may be a
+        // different edit), so it never uses a downloaded audio-only file.
+        val videoMode = video ||
+            dataSpec.uri.getQueryParameter(VIDEO_QUERY_PARAM) == VIDEO_QUERY_VALUE
         val videoId = dataSpec.uri.lastPathSegment?.takeIf { it.isNotBlank() }
             ?: throw PlaybackIOException(ErrorText.GENERIC)
 
-        // Downloaded audio is served before any network work. Gated by
-        // `video`: the video mode always streams from YouTube, never from a
-        // downloaded file.
-        localAudioFile(video, offlineStore?.audioFileFor(videoId))?.let { file ->
+        // Downloaded audio is served before any network work, unless the
+        // player is in video mode.
+        localAudioFile(videoMode, offlineStore?.audioFileFor(videoId))?.let { file ->
             val source = FileDataSource()
             val offlineSpec = dataSpec.buildUpon().setUri(Uri.fromFile(file)).build()
             try {
@@ -83,7 +87,7 @@ internal class TrackDataSource(
             openedUri = dataSpec.uri
             transferStarted(dataSpec)
             // Id and byte count only: never a path users could not act on.
-            Log.d(VIDEO_LOG_TAG, "open offline track=$videoId bytes=$bytesRemaining")
+            Log.d(DOWNLOAD_LOG_TAG, "open offline track=$videoId bytes=$bytesRemaining")
             return bytesRemaining
         }
 
@@ -235,5 +239,6 @@ internal class TrackDataSource(
     private companion object {
         const val RESOLVE_TIMEOUT_MS = 45_000L
         const val VIDEO_LOG_TAG = "TamaVideo"
+        const val DOWNLOAD_LOG_TAG = "TamaDownload"
     }
 }

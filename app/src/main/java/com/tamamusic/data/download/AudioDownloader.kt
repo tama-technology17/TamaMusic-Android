@@ -7,6 +7,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import java.io.BufferedOutputStream
@@ -130,7 +131,10 @@ class AudioDownloader(private val httpClient: HttpClient) {
         if (!response.status.isSuccess()) {
             throw IncompleteDownloadException("Server menolak unduhan audio.")
         }
-        val expected = stream.contentLengthBytes
+        // Trust the body's own Content-Length first: the resolver's length can
+        // be stale, and a truncated body must never pass as complete.
+        val headerLength = response.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        val expected = (headerLength ?: stream.contentLengthBytes)?.takeIf { it > 0L }
         var written = 0L
         var lastReported = 0L
         BufferedOutputStream(FileOutputStream(destination), BUFFER_BYTES).use { out ->
@@ -148,12 +152,7 @@ class AudioDownloader(private val httpClient: HttpClient) {
                 }
             }
         }
-        if (written < 1_024L) {
-            throw IncompleteDownloadException("Unduhan terlalu kecil untuk diputar.")
-        }
-        if (expected != null && written != expected) {
-            throw IncompleteDownloadException("Unduhan berhenti sebelum lagu selesai.")
-        }
+        validateDirectResult(written, expected)
         onProgress(written, expected)
         written
     }
@@ -165,9 +164,15 @@ class AudioDownloader(private val httpClient: HttpClient) {
         onProgress: (Long, Long?) -> Unit,
     ): Long {
         val expected = stream.contentLengthBytes ?: stream.bootstrap.contentLengthBytes
+        val expectedDuration = stream.durationMs?.takeIf { it > 0L }
+        // Without a length or a duration there is no way to tell a complete
+        // track from a stream that stopped early: refuse instead of guessing.
+        if (expected == null && expectedDuration == null) {
+            throw IncompleteDownloadException("Tidak bisa memastikan unduhan lengkap.")
+        }
         val validator = ChunkRangeValidator(
             expectedBytes = expected,
-            expectedDurationMs = stream.durationMs?.takeIf { it > 0L },
+            expectedDurationMs = expectedDuration,
         )
         var lastReported = 0L
         BufferedOutputStream(FileOutputStream(destination), BUFFER_BYTES).use { out ->
@@ -204,3 +209,22 @@ class AudioDownloader(private val httpClient: HttpClient) {
         const val MIN_FREE_BYTES = 16L * 1024L * 1024L
     }
 }
+
+/**
+ * A direct download is only accepted when its size can be checked: the body
+ * length or the resolved length must be known, and the bytes written must
+ * match it exactly.
+ */
+internal fun validateDirectResult(written: Long, expected: Long?) {
+    if (expected == null) {
+        throw IncompleteDownloadException("Tidak bisa memastikan unduhan lengkap.")
+    }
+    if (written < MIN_VALID_DIRECT_BYTES) {
+        throw IncompleteDownloadException("Unduhan terlalu kecil untuk diputar.")
+    }
+    if (written != expected) {
+        throw IncompleteDownloadException("Unduhan berhenti sebelum lagu selesai.")
+    }
+}
+
+private const val MIN_VALID_DIRECT_BYTES = 1_024L

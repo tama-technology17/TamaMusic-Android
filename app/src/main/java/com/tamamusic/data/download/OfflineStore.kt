@@ -2,6 +2,7 @@ package com.tamamusic.data.download
 
 import android.content.Context
 import android.util.Log
+import com.tamamusic.R
 import com.tamamusic.data.local.LyricsDocumentCodec
 import com.tamamusic.data.lyrics.LyricsManager
 import com.tamamusic.data.remote.StreamProvider
@@ -14,6 +15,9 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -23,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -40,6 +46,8 @@ class OfflineStore internal constructor(
     private val resolveAudio: suspend (String) -> ResolvedStream,
     private val downloadAudio: suspend (ResolvedStream, File, (Long, Long?) -> Unit) -> Long,
     private val fetchLyrics: suspend (Track) -> LyricsDocument?,
+    /** Formats the one user-facing failure message; resources stay in the UI layer. */
+    private val failureMessage: (Track) -> String,
     private val scope: CoroutineScope,
 ) {
     constructor(
@@ -67,6 +75,7 @@ class OfflineStore internal constructor(
                 )
             }
         },
+        failureMessage = { track -> context.getString(R.string.download_failed, track.title) },
         scope = scope,
     )
 
@@ -81,8 +90,14 @@ class OfflineStore internal constructor(
     private val lyricsCache = HashMap<String, LyricsDocument>()
     private var workerJob: Job? = null
 
-    @Volatile
-    private var activeId: String? = null
+    /** Track currently downloading; already popped from [pending]. Guarded by [lock]. */
+    private var activeTrack: Track? = null
+
+    /** Set while [clearAll] deletes files; enqueue drops requests in that window. */
+    private var clearing = false
+
+    /** Serializes index/queue writes so an older snapshot can never win. */
+    private val persistMutex = Mutex()
 
     private val _entries = MutableStateFlow<List<OfflineTrack>>(emptyList())
     val entries: StateFlow<List<OfflineTrack>> = _entries.asStateFlow()
@@ -104,6 +119,9 @@ class OfflineStore internal constructor(
 
     /** Lyrics copy saved with the download; null when absent or unreadable. */
     suspend fun lyricsDocument(trackId: String): LyricsDocument? {
+        // Lyrics belong to a live download: a copy left by a failed or removed
+        // attempt must never be served as if the track were downloaded.
+        if (audioFileFor(trackId) == null) return null
         synchronized(lock) { lyricsCache[trackId] }?.let { return it }
         val file = lyricsFile(trackId)
         if (!file.isFile) return null
@@ -150,19 +168,25 @@ class OfflineStore internal constructor(
     /** Deletes every download. */
     suspend fun clearAll() {
         val job = synchronized(lock) {
+            clearing = true
             pending.clear()
+            activeTrack = null
             workerJob
         }
-        job?.cancelAndJoin()
-        withContext(Dispatchers.IO) {
-            audioDir.listFiles()?.forEach { it.delete() }
-            lyricsDir.listFiles()?.forEach { it.delete() }
+        try {
+            job?.cancelAndJoin()
+            withContext(Dispatchers.IO) {
+                audioDir.listFiles()?.forEach { it.delete() }
+                lyricsDir.listFiles()?.forEach { it.delete() }
+            }
+            _entries.value = emptyList()
+            _statuses.value = emptyMap()
+            synchronized(lock) { lyricsCache.clear() }
+            persistIndex()
+            persistQueue()
+        } finally {
+            synchronized(lock) { clearing = false }
         }
-        _entries.value = emptyList()
-        _statuses.value = emptyMap()
-        synchronized(lock) { lyricsCache.clear() }
-        persistIndex()
-        persistQueue()
     }
 
     fun dismissMessage() {
@@ -177,9 +201,17 @@ class OfflineStore internal constructor(
             directory.mkdirs()
             audioDir.mkdirs()
             lyricsDir.mkdirs()
+            // Read the queue first: its tracks may still have a partial file
+            // worth resuming, so only orphaned pieces are removed.
+            val queue = if (queueFile.isFile) {
+                OfflineIndexCodec.decodeQueue(queueFile.readText())
+            } else {
+                emptyList()
+            }
+            val queuedParts = queue.mapTo(HashSet()) { safeId(it.id) + PART_SUFFIX }
             directory.walkTopDown()
                 .filter { it.isFile && it.name.endsWith(PART_SUFFIX) }
-                .forEach { it.delete() }
+                .forEach { part -> if (part.name !in queuedParts) part.delete() }
             val decoded = if (indexFile.isFile) {
                 OfflineIndexCodec.decodeEntries(indexFile.readText())
             } else {
@@ -189,9 +221,11 @@ class OfflineStore internal constructor(
                 val file = File(audioDir, entry.fileName)
                 file.isFile && file.length() > 0L
             }
-            _entries.value = valid
+            // Merge instead of assigning: a download may finish while warm-up
+            // reads the disk, and it must stay visible.
+            _entries.update { current -> (current + valid).distinctBy { it.track.id } }
             if (valid.size != decoded.size) persistIndex()
-            if (queueFile.isFile) OfflineIndexCodec.decodeQueue(queueFile.readText()) else emptyList()
+            queue
         }
         if (restoredQueue.isNotEmpty()) enqueueInternal(restoredQueue)
     }
@@ -200,8 +234,14 @@ class OfflineStore internal constructor(
 
     private suspend fun enqueueInternal(tracks: List<Track>) {
         val added = synchronized(lock) {
+            // Dropping a request during clearAll beats downloading into a
+            // folder that is being emptied.
+            if (clearing) return
             val downloaded = _entries.value.mapTo(HashSet()) { it.track.id }
             val queued = pending.mapTo(HashSet()) { it.id }
+            // The active track left `pending` already, but it is still a
+            // duplicate: re-adding it would download it twice.
+            activeTrack?.let { queued += it.id }
             val accepted = pendingDownloads(tracks, downloaded, queued)
             pending.addAll(accepted)
             accepted
@@ -222,24 +262,39 @@ class OfflineStore internal constructor(
     }
 
     private suspend fun runWorker() {
+        val thisJob = currentCoroutineContext().job
         try {
             while (true) {
-                val next = synchronized(lock) { pending.removeFirstOrNull() } ?: break
-                activeId = next.id
+                // Pop and mark active under one lock: otherwise remove() can
+                // arrive between the pop and the assignment and let a removed
+                // track finish and re-add itself.
+                val next = synchronized(lock) {
+                    pending.removeFirstOrNull()?.also { activeTrack = it }
+                } ?: break
                 try {
                     downloadOne(next)
                 } catch (cancelled: CancellationException) {
-                    withContext(Dispatchers.IO) { partFile(next.id).delete() }
+                    // Cancelled coroutines cannot do IO, so cleanup must
+                    // ignore cancellation or the fragments would survive.
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        partFile(next.id).delete()
+                        lyricsFile(next.id).delete()
+                    }
+                    synchronized(lock) { lyricsCache.remove(next.id) }
                     throw cancelled
                 } catch (error: Throwable) {
                     handleFailure(next, error)
                 } finally {
-                    activeId = null
+                    synchronized(lock) { activeTrack = null }
                 }
                 persistQueue()
             }
         } finally {
-            synchronized(lock) { workerJob = null }
+            synchronized(lock) {
+                // A concurrent enqueue may already have started a new worker;
+                // only clear our own reference.
+                if (workerJob === thisJob) workerJob = null
+            }
             val more = synchronized(lock) { pending.isNotEmpty() }
             if (more) startWorker()
         }
@@ -261,7 +316,8 @@ class OfflineStore internal constructor(
         val lyrics = fetchOfflineLyrics(track)
         val hasLyrics = lyrics != null && runCatching { writeLyrics(id, lyrics) }.getOrDefault(false)
         val fileName = "${safeId(id)}.${audioExtensionFor(stream.mimeType)}"
-        withContext(Dispatchers.IO) { moveFile(part, File(audioDir, fileName)) }
+        val destination = File(audioDir, fileName)
+        withContext(Dispatchers.IO) { moveFile(part, destination) }
         val entry = OfflineTrack(
             track = track,
             fileName = fileName,
@@ -271,22 +327,38 @@ class OfflineStore internal constructor(
             hasLyrics = hasLyrics,
         )
         _entries.update { list -> list.filterNot { it.track.id == id } + entry }
-        persistIndex()
+        try {
+            persistIndex()
+        } catch (error: Throwable) {
+            // A download exists only once the index does: a failed or
+            // cancelled write must not leave playable garbage behind.
+            _entries.update { list -> list.filterNot { it.track.id == id } }
+            withContext(NonCancellable + Dispatchers.IO) {
+                destination.delete()
+                lyricsFile(id).delete()
+            }
+            synchronized(lock) { lyricsCache.remove(id) }
+            throw error
+        }
         setStatus(id, null)
         log("download done id=$id bytes=$bytes lyrics=$hasLyrics")
     }
 
     private suspend fun handleFailure(track: Track, error: Throwable) {
-        withContext(Dispatchers.IO) { partFile(track.id).delete() }
-        setStatus(track.id, DownloadStatus.Failed(FAILURE_REASON))
-        _message.value = "Gagal mengunduh ${track.title}."
+        withContext(NonCancellable + Dispatchers.IO) {
+            partFile(track.id).delete()
+            lyricsFile(track.id).delete()
+        }
+        synchronized(lock) { lyricsCache.remove(track.id) }
+        setStatus(track.id, DownloadStatus.Failed)
+        _message.value = failureMessage(track)
         log("download failed id=${track.id} error=${error::class.simpleName}")
     }
 
     private suspend fun stopActive(trackId: String) {
         val job = synchronized(lock) {
             pending.removeAll { it.id == trackId }
-            if (activeId == trackId) workerJob else null
+            if (activeTrack?.id == trackId) workerJob else null
         }
         job?.cancelAndJoin()
     }
@@ -304,13 +376,22 @@ class OfflineStore internal constructor(
     // -- Persistence --------------------------------------------------------
 
     private suspend fun persistIndex() {
-        val text = OfflineIndexCodec.encodeEntries(_entries.value)
-        withContext(Dispatchers.IO) { writeAtomically(indexFile, text) }
+        persistMutex.withLock {
+            val text = OfflineIndexCodec.encodeEntries(_entries.value)
+            withContext(Dispatchers.IO) { writeAtomically(indexFile, text) }
+        }
     }
 
     private suspend fun persistQueue() {
-        val text = synchronized(lock) { OfflineIndexCodec.encodeQueue(pending.toList()) }
-        withContext(Dispatchers.IO) { writeAtomically(queueFile, text) }
+        persistMutex.withLock {
+            // The active track stays in the persisted queue: a process death
+            // mid-download then resumes it instead of losing it.
+            val tracks = synchronized(lock) {
+                listOfNotNull(activeTrack) + pending.toList()
+            }
+            val text = OfflineIndexCodec.encodeQueue(tracks)
+            withContext(Dispatchers.IO) { writeAtomically(queueFile, text) }
+        }
     }
 
     private fun writeAtomically(file: File, text: String) {
@@ -344,7 +425,11 @@ class OfflineStore internal constructor(
 
     /** Logcat only; `android.util.Log` is a stub under JVM unit tests. */
     private fun log(message: String) {
-        runCatching { Log.d(TAG, message) }
+        try {
+            Log.d(TAG, message)
+        } catch (_: Throwable) {
+            // Logging must never affect a download.
+        }
     }
 
     private fun setStatus(trackId: String, status: DownloadStatus?) {
@@ -379,7 +464,6 @@ class OfflineStore internal constructor(
         const val INDEX_FILE_NAME = "index.json"
         const val QUEUE_FILE_NAME = "queue.json"
         const val PART_SUFFIX = ".part"
-        const val FAILURE_REASON = "Unduhan gagal."
         const val LYRICS_TIMEOUT_MS = 20_000L
     }
 }

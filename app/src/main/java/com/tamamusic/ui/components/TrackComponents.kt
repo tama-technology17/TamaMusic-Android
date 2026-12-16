@@ -162,6 +162,7 @@ fun TrackCard(
 ) {
     val effectiveActions = actions ?: LocalTrackActions.current
     val effectiveFavorite = isFavorite ?: (track.id in LocalFavoriteIds.current)
+    val isDownloaded = track.id in LocalDownloadedIds.current
     val artworkShape = RoundedCornerShape(TamaRadius.md)
     val interaction = remember { MutableInteractionSource() }
 
@@ -199,6 +200,24 @@ fun TrackCard(
                         .matchParentSize()
                         .border(2.dp, Gold, artworkShape),
                 )
+            }
+            if (isDownloaded) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(9.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(Ink.copy(alpha = 0.62f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check_circle),
+                        contentDescription = stringResource(R.string.track_downloaded),
+                        tint = Gold,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
             val favoriteAction = effectiveActions?.onToggleFavorite
             if (favoriteAction != null) {

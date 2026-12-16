@@ -157,6 +157,7 @@
     <string name="downloads_remove_body">Hapus unduhan \"%1$s\"? Lagu tidak akan bisa diputar tanpa internet.</string>
     <string name="downloads_clear_title">Hapus semua unduhan</string>
     <string name="downloads_clear_body">Semua lagu yang diunduh akan dihapus dari perangkat.</string>
+    <string name="download_failed">Gagal mengunduh %1$s.</string>
     <string name="settings_downloads_title">Unduhan offline</string>
     <string name="settings_downloads_body">Lagu dan lirik yang diunduh bisa diputar tanpa internet.</string>
     <string name="collection_play_all">Putar semua</string>

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -76,6 +77,7 @@ class OfflineStoreTest {
         resolveAudio = { stream },
         downloadAudio = download,
         fetchLyrics = lyrics,
+        failureMessage = { "Gagal mengunduh ${it.title}." },
         scope = scope,
     )
 
@@ -96,6 +98,7 @@ class OfflineStoreTest {
             lyricsDocument,
             LyricsDocumentCodec.decode(File(directory, "lyrics/v1.json").readText()),
         )
+        assertEquals(lyricsDocument, store.lyricsDocument("v1"))
         assertTrue(OfflineIndexCodec.decodeQueue(File(directory, "queue.json").readText()).isEmpty())
         assertEquals(1, OfflineIndexCodec.decodeEntries(File(directory, "index.json").readText()).size)
     }
@@ -151,6 +154,37 @@ class OfflineStoreTest {
         assertFalse(File(directory, "lyrics/v1.json").exists())
         assertNull(store.lyricsDocument("v1"))
         assertTrue(OfflineIndexCodec.decodeEntries(File(directory, "index.json").readText()).isEmpty())
+    }
+
+    @Test
+    fun enqueueWhileRunningDoesNotStartASecondDownload() = runBlocking {
+        var starts = 0
+        val gate = CompletableDeferred<Unit>()
+        val store = store(download = { _, dest, _ ->
+            starts++
+            gate.await()
+            dest.writeBytes(ByteArray(8))
+            8L
+        })
+        store.enqueue(listOf(track))
+        while (starts == 0) delay(5)
+        // Same track again while it runs: the active one counts as queued.
+        store.enqueue(listOf(track))
+        gate.complete(Unit)
+        store.awaitIdle()
+
+        assertEquals(1, starts)
+        assertEquals(listOf("v1"), store.entries.value.map { it.track.id })
+    }
+
+    @Test
+    fun lyricsWithoutADownloadEntryAreNotServed() = runBlocking {
+        val store = store()
+        // A copy left behind by a failed or removed attempt.
+        File(directory, "lyrics").mkdirs()
+        File(directory, "lyrics/v1.json").writeText(LyricsDocumentCodec.encode(lyricsDocument))
+
+        assertNull(store.lyricsDocument("v1"))
     }
 
     @Test

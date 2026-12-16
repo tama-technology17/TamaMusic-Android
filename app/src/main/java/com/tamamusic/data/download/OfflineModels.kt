@@ -28,7 +28,7 @@ data class OfflineTrack(
 sealed interface DownloadStatus {
     data object Queued : DownloadStatus
     data class Running(val bytes: Long, val totalBytes: Long?) : DownloadStatus
-    data class Failed(val reason: String) : DownloadStatus
+    data object Failed : DownloadStatus
 }
 
 /**
