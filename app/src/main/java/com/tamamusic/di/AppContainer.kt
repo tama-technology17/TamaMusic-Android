@@ -21,6 +21,7 @@ import com.tamamusic.data.remote.InnerTubeStreamProvider
 import com.tamamusic.data.remote.StreamProvider
 import com.tamamusic.data.repository.InnerTubeMusicRepository
 import com.tamamusic.data.repository.MusicRepository
+import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.player.AudioCacheHolder
 import com.tamamusic.player.PlayerManager
 import com.tamamusic.ui.components.ArtworkPrefetcher
@@ -47,6 +48,10 @@ class AppContainer(context: Context) {
     val searchCacheStore: SearchCacheStore = SearchCacheStore(context)
     val detailCacheStore: DetailCacheStore = DetailCacheStore(context)
     val lyricsStore: LyricsStore = LyricsStore(context)
+    /** Set in [init]; breaks the LyricsManager <-> OfflineStore cycle. */
+    @Volatile
+    private var offlineLyricsSource: (suspend (String) -> LyricsDocument?)? = null
+
     val lyricsManager: LyricsManager = LyricsManager(
         providers = LyricsProviders(
             httpClient = innerTubeClient.httpClient,
@@ -54,6 +59,7 @@ class AppContainer(context: Context) {
             clientIdProvider = { lyricsStore.clientId() },
         ),
         store = lyricsStore,
+        offlineLyrics = { trackId -> offlineLyricsSource?.invoke(trackId) },
     )
     val artworkPrefetcher: ArtworkPrefetcher = ArtworkPrefetcher(context)
     val audioCacheHolder: AudioCacheHolder = AudioCacheHolder(context)
@@ -97,6 +103,7 @@ class AppContainer(context: Context) {
     )
 
     init {
+        offlineLyricsSource = offlineStore::lyricsDocument
         // Load file-backed caches off the main thread so first keys/snapshots
         // are answered from memory where possible.
         scope.launch {

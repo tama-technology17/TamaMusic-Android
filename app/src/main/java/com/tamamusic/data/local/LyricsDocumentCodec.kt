@@ -65,8 +65,7 @@ object LyricsDocumentCodec {
         )
     }.toString()
 
-    fun decode(raw: String?): LyricsDocument? {
-        if (raw.isNullOrBlank()) return null
+    fun decode(raw: String?): LyricsDocument? {        if (raw.isNullOrBlank()) return null
         val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
         val trackId = root.string("trackId")?.takeIf { it.isNotBlank() } ?: return null
         val providerId = root.string("providerId")?.takeIf { it.isNotBlank() } ?: return null
@@ -84,6 +83,17 @@ object LyricsDocumentCodec {
             lines = lines,
             attribution = root.string("attribution")?.takeIf { it.isNotBlank() },
         )
+    }
+
+    /**
+     * Decodes the legacy DataStore blob format: a JSON array of documents.
+     * Used once by [LyricsStore] when migrating to per-file documents.
+     */
+    fun decodeMany(raw: String?): List<LyricsDocument> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val array = runCatching { json.parseToJsonElement(raw) as? JsonArray }.getOrNull()
+            ?: return emptyList()
+        return array.mapNotNull { element -> (element as? JsonObject)?.let { decode(it.toString()) } }
     }
 
     private fun decodeLine(item: JsonObject): LyricsLine = LyricsLine(

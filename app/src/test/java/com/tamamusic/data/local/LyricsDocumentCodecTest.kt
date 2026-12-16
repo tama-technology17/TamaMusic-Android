@@ -53,4 +53,25 @@ class LyricsDocumentCodecTest {
         assertNull(LyricsDocumentCodec.decode("{not json"))
         assertNull(LyricsDocumentCodec.decode(null))
     }
+
+    @Test
+    fun legacyDocumentArrayDecodesValidEntries() {
+        val first = LyricsDocument(
+            trackId = "v1",
+            providerId = "a",
+            providerName = "A",
+            syncLevel = LyricsSyncLevel.PLAIN,
+            lines = listOf(LyricsLine("satu")),
+        )
+        val second = first.copy(trackId = "v2", providerId = "b")
+        val raw = "[" + LyricsDocumentCodec.encode(first) + "," +
+            LyricsDocumentCodec.encode(second) + ",{}]"
+        assertEquals(listOf(first, second), LyricsDocumentCodec.decodeMany(raw))
+    }
+
+    @Test
+    fun invalidLegacyArrayDecodesToEmpty() {
+        assertEquals(emptyList<LyricsDocument>(), LyricsDocumentCodec.decodeMany("[{"))
+        assertEquals(emptyList<LyricsDocument>(), LyricsDocumentCodec.decodeMany(null))
+    }
 }

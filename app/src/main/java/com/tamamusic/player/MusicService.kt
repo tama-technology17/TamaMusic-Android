@@ -55,6 +55,7 @@ class MusicService : MediaSessionService() {
             httpClient = container.innerTubeClient.httpClient,
             audioCacheHolder = container.audioCacheHolder,
             playbackPosition = playbackPosition,
+            offlineStore = container.offlineStore,
         )
         val audioSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(trackDataSourceFactory)

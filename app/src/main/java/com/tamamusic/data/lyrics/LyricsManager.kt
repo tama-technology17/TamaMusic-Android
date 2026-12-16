@@ -40,6 +40,7 @@ class LyricsException(message: String) : Exception(message)
 class LyricsManager(
     private val providers: LyricsProviders,
     private val store: LyricsStore,
+    private val offlineLyrics: suspend (String) -> LyricsDocument? = { null },
 ) {
 
     private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
@@ -118,15 +119,29 @@ class LyricsManager(
             store.document(request.trackId, manualProviderId)?.let { cached ->
                 if (LyricsValidator.isValid(cached, request)) return cached
             }
-            return null
-        }
-        for (providerId in orderedAvailableProviders(preferences)) {
-            store.document(request.trackId, providerId)?.let { cached ->
-                if (LyricsValidator.isValid(cached, request)) return cached
+        } else {
+            for (providerId in orderedAvailableProviders(preferences)) {
+                store.document(request.trackId, providerId)?.let { cached ->
+                    if (LyricsValidator.isValid(cached, request)) return cached
+                }
             }
+        }
+        // Lyrics saved with a download are the user's own copy: they survive
+        // cache eviction and remain valid in manual mode.
+        offlineDocument(request.trackId)?.let { document ->
+            if (LyricsValidator.isValid(document, request)) return document
         }
         return null
     }
+
+    private suspend fun offlineDocument(trackId: String): LyricsDocument? =
+        try {
+            offlineLyrics(trackId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
 
     private suspend fun resolveInternal(
         request: LyricsRequest,
@@ -203,6 +218,12 @@ class LyricsManager(
         // somehow removed it, still use it as the final fallback.
         if (PROVIDER_INNERTUBEX !in orderedAvailableProviders(preferences)) {
             attempt(PROVIDER_INNERTUBEX, allowCooldownSkip = false)?.let { return it }
+        }
+
+        // Last resort when every provider fails (or the device is offline): a
+        // document saved with the download is still the right lyrics.
+        offlineDocument(request.trackId)?.let { document ->
+            if (LyricsValidator.isValid(document, request)) return document
         }
 
         // Remember the miss (auto mode only) so the next open fails fast

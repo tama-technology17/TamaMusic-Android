@@ -7,9 +7,6 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.tamamusic.domain.model.LyricsDocument
-import com.tamamusic.domain.model.LyricsLine
-import com.tamamusic.domain.model.LyricsSyncLevel
-import com.tamamusic.domain.model.LyricsWord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -128,7 +125,7 @@ class LyricsStore internal constructor(
                 null
             } else {
                 runCatching {
-                    decodeDocument(JSONObject(file.readText()))
+                    LyricsDocumentCodec.decode(file.readText())
                 }.getOrNull()
             }
         } ?: return null
@@ -149,7 +146,7 @@ class LyricsStore internal constructor(
                 // Unique tmp name: concurrent saves for the same key (dedup
                 // races upstream) must not interleave writes into one file.
                 val tmp = File(cacheDir, file.name + "." + UUID.randomUUID().toString() + ".tmp")
-                tmp.writeText(encodeDocument(document).toString())
+                tmp.writeText(LyricsDocumentCodec.encode(document))
                 if (!tmp.renameTo(file)) {
                     tmp.copyTo(file, overwrite = true)
                     tmp.delete()
@@ -383,7 +380,7 @@ class LyricsStore internal constructor(
             try {
                 val raw = dataStore.data.orEmptyOnCorruption().first()[DOCUMENTS_KEY].orEmpty()
                 if (raw.isNotBlank()) {
-                    val legacy = decodeDocuments(raw)
+                    val legacy = LyricsDocumentCodec.decodeMany(raw)
                     if (legacy.isNotEmpty()) {
                         withContext(Dispatchers.IO) {
                             runCatching {
@@ -392,7 +389,7 @@ class LyricsStore internal constructor(
                                     runCatching {
                                         val file = documentFile(document.trackId, document.providerId)
                                         val tmp = File(cacheDir, file.name + ".tmp")
-                                        tmp.writeText(encodeDocument(document).toString())
+                                        tmp.writeText(LyricsDocumentCodec.encode(document))
                                         if (!tmp.renameTo(file)) {
                                             tmp.copyTo(file, overwrite = true)
                                             tmp.delete()
@@ -484,118 +481,6 @@ class LyricsStore internal constructor(
             )
         } catch (_: Exception) {
             LyricsPreferences()
-        }
-    }
-
-    private fun encodeDocument(document: LyricsDocument): JSONObject {
-        val linesArray = JSONArray()
-        document.lines.forEach { line ->
-            val wordsArray = JSONArray()
-            line.words.forEach { word ->
-                wordsArray.put(
-                    JSONObject()
-                        .put("text", word.text)
-                        .put("startMs", word.startMs)
-                        .put("endMs", word.endMs)
-                        .put("phonetic", word.phonetic ?: JSONObject.NULL)
-                        .put("phoneticSeparatorBefore", word.phoneticSeparatorBefore ?: JSONObject.NULL),
-                )
-            }
-            linesArray.put(
-                JSONObject()
-                    .put("text", line.text)
-                    .put("startMs", line.startMs ?: JSONObject.NULL)
-                    .put("endMs", line.endMs ?: JSONObject.NULL)
-                    .put("words", wordsArray)
-                    .put("phonetic", line.phonetic ?: JSONObject.NULL),
-            )
-        }
-        return JSONObject()
-            .put("trackId", document.trackId)
-            .put("providerId", document.providerId)
-            .put("providerName", document.providerName)
-            .put("syncLevel", document.syncLevel.name)
-            .put("attribution", document.attribution ?: JSONObject.NULL)
-            .put("lines", linesArray)
-    }
-
-    private fun decodeDocument(item: JSONObject): LyricsDocument? {
-        return try {
-            val level = runCatching {
-                LyricsSyncLevel.valueOf(item.optString("syncLevel", "PLAIN"))
-            }.getOrDefault(LyricsSyncLevel.PLAIN)
-            val linesArray = item.optJSONArray("lines") ?: JSONArray()
-            val lines = buildList {
-                for (lineIndex in 0 until linesArray.length()) {
-                    val lineItem = linesArray.optJSONObject(lineIndex) ?: continue
-                    val wordsArray = lineItem.optJSONArray("words") ?: JSONArray()
-                    val words = buildList {
-                        for (wordIndex in 0 until wordsArray.length()) {
-                            val wordItem = wordsArray.optJSONObject(wordIndex) ?: continue
-                            add(
-                                LyricsWord(
-                                    text = wordItem.optString("text"),
-                                    startMs = wordItem.optInt("startMs"),
-                                    endMs = wordItem.optInt("endMs"),
-                                    phonetic = if (wordItem.isNull("phonetic")) {
-                                        null
-                                    } else {
-                                        wordItem.optString("phonetic").takeIf { it.isNotBlank() }
-                                    },
-                                    phoneticSeparatorBefore = if (wordItem.isNull("phoneticSeparatorBefore")) {
-                                        null
-                                    } else {
-                                        wordItem.optString("phoneticSeparatorBefore").takeIf { it.isNotEmpty() }
-                                    },
-                                ),
-                            )
-                        }
-                    }
-                    add(
-                        LyricsLine(
-                            text = lineItem.optString("text"),
-                            startMs = if (lineItem.isNull("startMs")) null else lineItem.optInt("startMs"),
-                            endMs = if (lineItem.isNull("endMs")) null else lineItem.optInt("endMs"),
-                            words = words,
-                            phonetic = if (lineItem.isNull("phonetic")) {
-                                null
-                            } else {
-                                lineItem.optString("phonetic").takeIf { it.isNotBlank() }
-                            },
-                        ),
-                    )
-                }
-            }
-            LyricsDocument(
-                trackId = item.optString("trackId"),
-                providerId = item.optString("providerId"),
-                providerName = item.optString("providerName"),
-                syncLevel = level,
-                lines = lines,
-                attribution = if (item.isNull("attribution")) {
-                    null
-                } else {
-                    item.optString("attribution").takeIf { it.isNotBlank() }
-                },
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /** Legacy blob decoder, used once for migration to per-file documents. */
-    private fun decodeDocuments(raw: String): List<LyricsDocument> {
-        if (raw.isBlank()) return emptyList()
-        return try {
-            val array = JSONArray(raw)
-            buildList {
-                for (index in 0 until array.length()) {
-                    val item = array.optJSONObject(index) ?: continue
-                    decodeDocument(item)?.let { add(it) }
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
         }
     }
 

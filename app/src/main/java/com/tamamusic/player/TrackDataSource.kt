@@ -9,6 +9,9 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.FileDataSource
+import com.tamamusic.data.download.OfflineStore
+import com.tamamusic.data.download.localAudioFile
 import com.tamamusic.data.remote.StreamProvider
 import com.tamamusic.domain.model.ErrorText
 import com.tamamusic.domain.model.PlaybackIOException
@@ -28,9 +31,10 @@ class TrackDataSourceFactory(
     private val httpClient: HttpClient,
     private val audioCacheHolder: AudioCacheHolder? = null,
     private val playbackPosition: SabrPlaybackPosition? = null,
+    private val offlineStore: OfflineStore? = null,
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource =
-        TrackDataSource(streamProvider, httpClient, audioCacheHolder, playbackPosition)
+        TrackDataSource(streamProvider, httpClient, audioCacheHolder, playbackPosition, offlineStore)
 }
 
 /**
@@ -45,6 +49,7 @@ internal class TrackDataSource(
     private val httpClient: HttpClient,
     private val audioCacheHolder: AudioCacheHolder? = null,
     private val playbackPosition: SabrPlaybackPosition? = null,
+    private val offlineStore: OfflineStore? = null,
 ) : BaseDataSource(/* isNetwork = */ true) {
 
     private var upstream: DataSource? = null
@@ -61,6 +66,26 @@ internal class TrackDataSource(
         val video = dataSpec.uri.scheme == VIDEO_SCHEME
         val videoId = dataSpec.uri.lastPathSegment?.takeIf { it.isNotBlank() }
             ?: throw PlaybackIOException(ErrorText.GENERIC)
+
+        // Downloaded audio is served before any network work. Gated by
+        // `video`: the video mode always streams from YouTube, never from a
+        // downloaded file.
+        localAudioFile(video, offlineStore?.audioFileFor(videoId))?.let { file ->
+            val source = FileDataSource()
+            val offlineSpec = dataSpec.buildUpon().setUri(Uri.fromFile(file)).build()
+            try {
+                bytesRemaining = source.open(offlineSpec)
+            } catch (error: Throwable) {
+                source.close()
+                throw PlaybackIOException(error.toUserMessage())
+            }
+            upstream = source
+            openedUri = dataSpec.uri
+            transferStarted(dataSpec)
+            // Id and byte count only: never a path users could not act on.
+            Log.d(VIDEO_LOG_TAG, "open offline track=$videoId bytes=$bytesRemaining")
+            return bytesRemaining
+        }
 
         val resolved = try {
             runBlocking {
