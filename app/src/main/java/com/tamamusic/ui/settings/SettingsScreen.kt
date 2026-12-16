@@ -30,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.imageLoader
@@ -49,6 +53,8 @@ import com.tamamusic.data.local.AudioCacheSize
 import com.tamamusic.data.local.HiddenArtist
 import com.tamamusic.data.local.LibraryData
 import com.tamamusic.data.local.LyricsBackgroundBlur
+import com.tamamusic.data.update.UpdateUiState
+import com.tamamusic.data.update.installedVersion
 import com.tamamusic.di.AppContainer
 import com.tamamusic.ui.components.ConfirmDialog
 import com.tamamusic.ui.components.RetryButton
@@ -122,6 +128,19 @@ fun SettingsScreen(
     val hiddenArtists by container.hiddenArtistsStore.hiddenFlow.collectAsStateWithLifecycle(
         initialValue = emptyList(),
     )
+    val updateState by container.updateManager.state.collectAsStateWithLifecycle()
+    val installedAppVersion = remember(appContext) { installedVersion(appContext) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, container.updateManager) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                container.updateManager.onResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var cacheConfirmTarget by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
@@ -866,6 +885,103 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            item(key = "group-app") {
+                SettingsGroupLabel(text = stringResource(R.string.settings_group_app))
+            }
+
+            item(key = "app-update") {
+                val cardActive = updateState is UpdateUiState.Available ||
+                    updateState is UpdateUiState.Ready
+                SettingsCard(active = cardActive) {
+                    Text(
+                        text = stringResource(R.string.update_check_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Cream,
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    val cardBody = when (val state = updateState) {
+                        is UpdateUiState.Downloading -> {
+                            val total = state.totalBytes.takeIf { it > 0L } ?: state.update.sizeBytes
+                            val percent = if (total > 0L) {
+                                (state.downloadedBytes * 100L / total).toInt().coerceIn(0, 100)
+                            } else {
+                                0
+                            }
+                            stringResource(R.string.update_settings_status_downloading, percent)
+                        }
+                        is UpdateUiState.Verifying -> stringResource(R.string.update_settings_status_verifying)
+                        is UpdateUiState.Ready -> stringResource(
+                            R.string.update_settings_status_ready,
+                            state.update.versionName,
+                        )
+                        is UpdateUiState.Available -> stringResource(
+                            R.string.update_settings_status_available,
+                            state.update.versionName,
+                            formatBytes(state.update.sizeBytes),
+                        )
+                        is UpdateUiState.PermissionRequired -> stringResource(
+                            R.string.update_settings_status_permission,
+                        )
+                        is UpdateUiState.Installing -> stringResource(R.string.update_settings_status_installing)
+                        is UpdateUiState.Installed -> stringResource(
+                            R.string.update_settings_status_installed,
+                            state.update.versionName,
+                        )
+                        is UpdateUiState.CheckFailed -> updateErrorText(state.error)
+                        is UpdateUiState.DownloadFailed -> updateErrorText(state.error)
+                        is UpdateUiState.ValidationFailed -> updateErrorText(state.error)
+                        is UpdateUiState.InstallFailed -> updateErrorText(state.error)
+                        UpdateUiState.Checking -> stringResource(R.string.update_checking)
+                        is UpdateUiState.UpToDate -> stringResource(
+                            R.string.update_current_version,
+                            state.current.name,
+                            state.current.code,
+                        )
+                        UpdateUiState.Idle -> stringResource(
+                            R.string.update_current_version,
+                            installedAppVersion.name,
+                            installedAppVersion.code,
+                        )
+                    }
+                    Text(
+                        text = cardBody,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Muted,
+                    )
+                    if (updateState is UpdateUiState.Idle || updateState is UpdateUiState.UpToDate) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = stringResource(R.string.update_card_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted.copy(alpha = 0.8f),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    val inProgress = updateState is UpdateUiState.Downloading ||
+                        updateState is UpdateUiState.Verifying ||
+                        updateState is UpdateUiState.Installing
+                    RetryButton(
+                        enabled = updateState !is UpdateUiState.Checking,
+                        onClick = {
+                            showUpdateDialog = true
+                            when (updateState) {
+                                UpdateUiState.Idle,
+                                is UpdateUiState.UpToDate,
+                                is UpdateUiState.CheckFailed,
+                                is UpdateUiState.Installed,
+                                -> scope.launch { container.updateManager.checkForUpdates() }
+                                else -> Unit
+                            }
+                        },
+                        label = if (inProgress) {
+                            stringResource(R.string.update_view_progress)
+                        } else {
+                            stringResource(R.string.update_check_title)
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -911,6 +1027,19 @@ fun SettingsScreen(
                 }
                 cacheConfirmTarget = null
             },
+        )
+    }
+
+    if (showUpdateDialog) {
+        UpdateDialog(
+            state = updateState,
+            installed = installedAppVersion,
+            onDismiss = { showUpdateDialog = false },
+            onCheckAgain = { scope.launch { container.updateManager.checkForUpdates() } },
+            onStartDownload = { scope.launch { container.updateManager.startDownload() } },
+            onCancelDownload = { scope.launch { container.updateManager.cancelDownload() } },
+            onInstall = { scope.launch { container.updateManager.install() } },
+            onRequestPermission = { container.updateManager.requestInstallPermission() },
         )
     }
 }

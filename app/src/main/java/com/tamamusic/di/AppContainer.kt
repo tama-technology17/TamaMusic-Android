@@ -19,12 +19,22 @@ import com.tamamusic.data.lyrics.LyricsProviders
 import com.tamamusic.data.remote.InnerTubeClient
 import com.tamamusic.data.remote.InnerTubeStreamProvider
 import com.tamamusic.data.remote.StreamProvider
+import com.tamamusic.data.update.AndroidApkInstaller
+import com.tamamusic.data.update.AndroidApkPackageValidator
+import com.tamamusic.data.update.AndroidUpdateDownloader
+import com.tamamusic.data.update.FileUpdateFileStore
+import com.tamamusic.data.update.GitHubLatestReleaseFetcher
+import com.tamamusic.data.update.UpdateManager
+import com.tamamusic.data.update.UpdateRepository
+import com.tamamusic.data.update.installedSignerDigests
+import com.tamamusic.data.update.installedVersion
 import com.tamamusic.data.repository.InnerTubeMusicRepository
 import com.tamamusic.data.repository.MusicRepository
 import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.player.AudioCacheHolder
 import com.tamamusic.player.PlayerManager
 import com.tamamusic.ui.components.ArtworkPrefetcher
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +84,21 @@ class AppContainer(context: Context) {
         lyricsManager = lyricsManager,
         scope = scope,
     )
+
+    val updateManager: UpdateManager = UpdateManager(
+        repository = UpdateRepository(
+            fetcher = GitHubLatestReleaseFetcher(innerTubeClient.httpClient),
+            packageName = context.packageName,
+            installedVersion = { installedVersion(context) },
+            installedSignerDigests = { installedSignerDigests(context) },
+        ),
+        downloader = AndroidUpdateDownloader(context),
+        validator = AndroidApkPackageValidator(context),
+        installer = AndroidApkInstaller(context),
+        store = FileUpdateFileStore(File(context.filesDir, "updates")),
+        installedVersion = { installedVersion(context) },
+        scope = scope,
+    )
     val musicRepository: MusicRepository = InnerTubeMusicRepository(
         client = innerTubeClient,
         historyStore = listeningHistoryStore,
@@ -120,6 +145,7 @@ class AppContainer(context: Context) {
             runCatching { lyricsStore.warmUp() }
             runCatching { offlineStore.warmUp() }
         }
+        updateManager.restorePending()
         scope.launch {
             preferencesStore.audioCacheEnabledFlow.collect { enabled ->
                 audioCacheHolder.applyEnabled(enabled)

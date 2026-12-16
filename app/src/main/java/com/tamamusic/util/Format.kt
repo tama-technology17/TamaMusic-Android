@@ -1,5 +1,7 @@
 package com.tamamusic.util
 
+import java.time.OffsetDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 fun formatDuration(seconds: Int?): String {
@@ -50,4 +52,16 @@ fun formatBytes(bytes: Long): String {
         if (value < 1024.0) break
     }
     return String.format(Locale.US, "%.1f %s", value, unit)
+}
+
+private val releaseDateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("id-ID"))
+
+/** Formats a GitHub RFC 3339 release timestamp as "16 Des 2026"; null if unusable. */
+fun formatReleaseDate(iso: String?): String? {
+    if (iso.isNullOrBlank()) return null
+    return try {
+        OffsetDateTime.parse(iso).toLocalDate().format(releaseDateFormatter)
+    } catch (_: Exception) {
+        null
+    }
 }
