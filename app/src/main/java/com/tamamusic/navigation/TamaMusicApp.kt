@@ -58,6 +58,7 @@ import com.tamamusic.domain.model.SIGNAL_PLAYLIST_ADD
 import com.tamamusic.domain.model.Track
 import com.tamamusic.ui.album.AlbumDetailScreen
 import com.tamamusic.ui.artist.ArtistDetailScreen
+import com.tamamusic.ui.components.LocalDownloadedIds
 import com.tamamusic.ui.components.LocalFavoriteIds
 import com.tamamusic.ui.components.LocalTrackActions
 import com.tamamusic.ui.components.MiniPlayer
@@ -97,6 +98,10 @@ fun TamaMusicApp(container: AppContainer) {
     )
     val favoriteIds = remember(libraryState.favorites) {
         libraryState.favorites.map { it.id }.toSet()
+    }
+    val downloadedEntries by container.offlineStore.entries.collectAsStateWithLifecycle(emptyList())
+    val downloadedIds = remember(downloadedEntries) {
+        downloadedEntries.mapTo(HashSet()) { it.track.id }
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -149,6 +154,16 @@ fun TamaMusicApp(container: AppContainer) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        container.offlineStore.message.collect { message ->
+            if (message == null) return@collect
+            // Take the message before showing it so a second one is not lost
+            // while the first snackbar is still on screen.
+            container.offlineStore.dismissMessage()
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
     val toggleFavorite: (Track) -> Unit = { track ->
         scope.launch {
             val isNowFavorite = container.libraryStore.toggleFavorite(track)
@@ -176,6 +191,13 @@ fun TamaMusicApp(container: AppContainer) {
                 putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${track.id}")
             }
             context.startActivity(Intent.createChooser(intent, null))
+        },
+        onToggleDownload = { track ->
+            if (track.id in downloadedIds) {
+                scope.launch { container.offlineStore.remove(track.id) }
+            } else {
+                container.offlineStore.enqueue(listOf(track))
+            }
         },
     )
 
@@ -270,6 +292,7 @@ fun TamaMusicApp(container: AppContainer) {
         ) { contentPadding ->
             CompositionLocalProvider(
                 LocalFavoriteIds provides favoriteIds,
+                LocalDownloadedIds provides downloadedIds,
                 LocalTrackActions provides trackActions,
             ) {
                 NavHost(

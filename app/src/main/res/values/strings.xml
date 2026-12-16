@@ -115,6 +115,9 @@
     <string name="track_menu_dislike_artist">Jangan tampilkan artis ini</string>
     <string name="track_menu_share">Bagikan</string>
     <string name="track_menu_more">Menu lagu</string>
+    <string name="track_menu_download">Unduh</string>
+    <string name="track_menu_remove_download">Hapus unduhan</string>
+    <string name="track_downloaded">Sudah diunduh</string>
     <string name="library_title">Koleksi</string>
     <string name="library_favorites">Favorit</string>
     <string name="library_recent">Terakhir diputar</string>

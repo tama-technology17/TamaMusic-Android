@@ -68,14 +68,16 @@ data class TrackActions(
     val onDislikeArtist: ((Track) -> Unit)? = null,
     val onShare: ((Track) -> Unit)? = null,
     val onRemoveFromCollection: ((Track) -> Unit)? = null,
+    val onToggleDownload: ((Track) -> Unit)? = null,
 ) {
     val hasAny: Boolean
         get() = onToggleFavorite != null || onAddToPlaylist != null || onPlayNext != null ||
             onAddToQueue != null || onDislikeTrack != null || onDislikeArtist != null ||
-            onShare != null || onRemoveFromCollection != null
+            onShare != null || onRemoveFromCollection != null || onToggleDownload != null
 }
 
 val LocalFavoriteIds = staticCompositionLocalOf<Set<String>> { emptySet() }
+val LocalDownloadedIds = staticCompositionLocalOf<Set<String>> { emptySet() }
 val LocalTrackActions = staticCompositionLocalOf<TrackActions?> { null }
 
 @Composable
@@ -299,6 +301,7 @@ fun TrackRow(
 ) {
     val effectiveActions = actions ?: LocalTrackActions.current
     val effectiveFavorite = isFavorite ?: (track.id in LocalFavoriteIds.current)
+    val isDownloaded = track.id in LocalDownloadedIds.current
     var menuExpanded by remember(track.id) { mutableStateOf(false) }
     val subtitle = listOfNotNull(track.artist, track.album).joinToString(" · ")
     val background by animateColorAsState(
@@ -381,6 +384,15 @@ fun TrackRow(
             )
         }
         Spacer(Modifier.width(8.dp))
+        if (isDownloaded) {
+            Icon(
+                painter = painterResource(R.drawable.ic_check_circle),
+                contentDescription = stringResource(R.string.track_downloaded),
+                tint = Muted,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         if (isCurrent) {
             PlayingBars()
             Spacer(Modifier.width(8.dp))
@@ -438,6 +450,7 @@ fun TrackRow(
                     track = track,
                     actions = effectiveActions,
                     isFavorite = effectiveFavorite,
+                    isDownloaded = isDownloaded,
                     expanded = menuExpanded,
                     onDismiss = { menuExpanded = false },
                 )
@@ -474,6 +487,7 @@ private fun TrackOverflowMenu(
     track: Track,
     actions: TrackActions,
     isFavorite: Boolean,
+    isDownloaded: Boolean,
     expanded: Boolean,
     onDismiss: () -> Unit,
 ) {
@@ -506,6 +520,19 @@ private fun TrackOverflowMenu(
         actions.onAddToPlaylist?.let { action ->
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.track_menu_add_playlist)) },
+                onClick = { action(track); onDismiss() },
+            )
+        }
+        actions.onToggleDownload?.let { action ->
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(
+                            if (isDownloaded) R.string.track_menu_remove_download
+                            else R.string.track_menu_download,
+                        ),
+                    )
+                },
                 onClick = { action(track); onDismiss() },
             )
         }
