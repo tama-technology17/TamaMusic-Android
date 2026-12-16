@@ -2,6 +2,7 @@ package com.tamamusic.di
 
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
+import com.tamamusic.data.download.OfflineStore
 import com.tamamusic.data.local.DetailCacheStore
 import com.tamamusic.data.local.HiddenArtistsStore
 import com.tamamusic.data.local.HomeCacheStore
@@ -56,6 +57,17 @@ class AppContainer(context: Context) {
     )
     val artworkPrefetcher: ArtworkPrefetcher = ArtworkPrefetcher(context)
     val audioCacheHolder: AudioCacheHolder = AudioCacheHolder(context)
+
+    /** Process-lifetime IO scope shared by cache warm-up and offline downloads. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val offlineStore: OfflineStore = OfflineStore(
+        context = context,
+        streamProvider = streamProvider,
+        httpClient = innerTubeClient.httpClient,
+        lyricsManager = lyricsManager,
+        scope = scope,
+    )
     val musicRepository: MusicRepository = InnerTubeMusicRepository(
         client = innerTubeClient,
         historyStore = listeningHistoryStore,
@@ -85,7 +97,6 @@ class AppContainer(context: Context) {
     )
 
     init {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         // Load file-backed caches off the main thread so first keys/snapshots
         // are answered from memory where possible.
         scope.launch {
@@ -100,6 +111,7 @@ class AppContainer(context: Context) {
             runCatching { searchCacheStore.warmUp() }
             runCatching { detailCacheStore.warmUp() }
             runCatching { lyricsStore.warmUp() }
+            runCatching { offlineStore.warmUp() }
         }
         scope.launch {
             preferencesStore.audioCacheEnabledFlow.collect { enabled ->
