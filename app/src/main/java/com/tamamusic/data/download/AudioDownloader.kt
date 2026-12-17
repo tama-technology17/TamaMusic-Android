@@ -4,6 +4,8 @@ import com.metrolist.innertubex.sabr.ExperimentalSabrApi
 import com.metrolist.innertubex.sabr.SabrAudioStream
 import com.tamamusic.domain.model.ResolvedStream
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
@@ -127,6 +129,13 @@ class AudioDownloader(private val httpClient: HttpClient) {
         onProgress: (Long, Long?) -> Unit,
     ): Long = httpClient.prepareGet(stream.url) {
         stream.headers.forEach { (name, value) -> header(name, value) }
+        // The shared client's request timeout caps metadata calls, but it
+        // would also abort a healthy full-track transfer once the body takes
+        // longer than 30 s. Media transfers stay bounded by the per-packet
+        // socket timeout instead.
+        timeout {
+            requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
+        }
     }.execute { response ->
         if (!response.status.isSuccess()) {
             throw IncompleteDownloadException("Server menolak unduhan audio.")

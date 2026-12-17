@@ -33,8 +33,8 @@ android {
         applicationId = "com.tamamusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 15
-        versionName = "1.6.13"
+        versionCode = 16
+        versionName = "1.6.14"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -86,6 +86,10 @@ android {
                 "/META-INF/INDEX.LIST",
             )
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 

@@ -11,7 +11,11 @@ import com.tamamusic.domain.model.LyricsRequest
 import com.tamamusic.domain.model.ResolvedStream
 import com.tamamusic.domain.model.Track
 import io.ktor.client.HttpClient
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +53,7 @@ class OfflineStore internal constructor(
     /** Formats the one user-facing failure message; resources stay in the UI layer. */
     private val failureMessage: (Track) -> String,
     private val scope: CoroutineScope,
+    private val onQueueActiveChanged: (Boolean) -> Unit = {},
 ) {
     constructor(
         context: Context,
@@ -56,6 +61,7 @@ class OfflineStore internal constructor(
         httpClient: HttpClient,
         lyricsManager: LyricsManager,
         scope: CoroutineScope,
+        onQueueActiveChanged: (Boolean) -> Unit = {},
     ) : this(
         directory = File(context.filesDir, DIRECTORY_NAME),
         resolveAudio = { id -> streamProvider.resolve(id, wantVideo = false) },
@@ -77,6 +83,7 @@ class OfflineStore internal constructor(
         },
         failureMessage = { track -> context.getString(R.string.download_failed, track.title) },
         scope = scope,
+        onQueueActiveChanged = onQueueActiveChanged,
     )
 
     private val directory = directory
@@ -93,6 +100,12 @@ class OfflineStore internal constructor(
     /** Track currently downloading; already popped from [pending]. Guarded by [lock]. */
     private var activeTrack: Track? = null
 
+    /** Current-run outcome counters, guarded by [lock]. */
+    private var runCompleted = 0
+    private var runFailed = 0
+    private var lastFailedTrackTitle: String? = null
+    private var queueActive = false
+
     /** Set while [clearAll] deletes files; enqueue drops requests in that window. */
     private var clearing = false
 
@@ -104,6 +117,9 @@ class OfflineStore internal constructor(
 
     private val _statuses = MutableStateFlow<Map<String, DownloadStatus>>(emptyMap())
     val statuses: StateFlow<Map<String, DownloadStatus>> = _statuses.asStateFlow()
+
+    private val _queueState = MutableStateFlow(DownloadQueueState())
+    val queueState: StateFlow<DownloadQueueState> = _queueState.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -146,6 +162,7 @@ class OfflineStore internal constructor(
             stopActive(trackId)
             setStatus(trackId, null)
             persistQueue()
+            refreshQueueState()
         }
     }
 
@@ -163,6 +180,7 @@ class OfflineStore internal constructor(
         setStatus(trackId, null)
         persistIndex()
         persistQueue()
+        refreshQueueState()
     }
 
     /** Deletes every download. */
@@ -171,6 +189,9 @@ class OfflineStore internal constructor(
             clearing = true
             pending.clear()
             activeTrack = null
+            runCompleted = 0
+            runFailed = 0
+            lastFailedTrackTitle = null
             workerJob
         }
         try {
@@ -182,6 +203,7 @@ class OfflineStore internal constructor(
             _entries.value = emptyList()
             _statuses.value = emptyMap()
             synchronized(lock) { lyricsCache.clear() }
+            refreshQueueState()
             persistIndex()
             persistQueue()
         } finally {
@@ -243,6 +265,11 @@ class OfflineStore internal constructor(
             // duplicate: re-adding it would download it twice.
             activeTrack?.let { queued += it.id }
             val accepted = pendingDownloads(tracks, downloaded, queued)
+            if (accepted.isNotEmpty() && activeTrack == null && pending.isEmpty()) {
+                runCompleted = 0
+                runFailed = 0
+                lastFailedTrackTitle = null
+            }
             pending.addAll(accepted)
             accepted
         }
@@ -250,6 +277,7 @@ class OfflineStore internal constructor(
         _statuses.update { current ->
             current + added.associate { it.id to DownloadStatus.Queued }
         }
+        refreshQueueState()
         persistQueue()
         startWorker()
     }
@@ -271,6 +299,7 @@ class OfflineStore internal constructor(
                 val next = synchronized(lock) {
                     pending.removeFirstOrNull()?.also { activeTrack = it }
                 } ?: break
+                refreshQueueState()
                 try {
                     downloadOne(next)
                 } catch (cancelled: CancellationException) {
@@ -286,6 +315,7 @@ class OfflineStore internal constructor(
                     handleFailure(next, error)
                 } finally {
                     synchronized(lock) { activeTrack = null }
+                    refreshQueueState()
                 }
                 persistQueue()
             }
@@ -340,6 +370,7 @@ class OfflineStore internal constructor(
             synchronized(lock) { lyricsCache.remove(id) }
             throw error
         }
+        synchronized(lock) { runCompleted++ }
         setStatus(id, null)
         log("download done id=$id bytes=$bytes lyrics=$hasLyrics")
     }
@@ -349,10 +380,24 @@ class OfflineStore internal constructor(
             partFile(track.id).delete()
             lyricsFile(track.id).delete()
         }
-        synchronized(lock) { lyricsCache.remove(track.id) }
+        synchronized(lock) {
+            lyricsCache.remove(track.id)
+            runFailed++
+            lastFailedTrackTitle = track.title
+        }
         setStatus(track.id, DownloadStatus.Failed)
         _message.value = failureMessage(track)
-        log("download failed id=${track.id} error=${error::class.simpleName}")
+        log("download failed id=${track.id} error=${failureLabel(error)}")
+    }
+
+    /** Stable, privacy-safe failure label; never includes URLs or headers. */
+    private fun failureLabel(error: Throwable): String = when (error) {
+        is IncompleteDownloadException -> "incomplete:${error.message}"
+        is HttpRequestTimeoutException -> "request_timeout"
+        is ConnectTimeoutException -> "connect_timeout"
+        is SocketTimeoutException -> "socket_timeout"
+        is IOException -> "io"
+        else -> error::class.simpleName ?: "error"
     }
 
     private suspend fun stopActive(trackId: String) {
@@ -436,6 +481,33 @@ class OfflineStore internal constructor(
         _statuses.update { current ->
             if (status == null) current - trackId else current + (trackId to status)
         }
+        refreshQueueState()
+    }
+
+    /**
+     * Publishes the queue snapshot and fires [onQueueActiveChanged] only when
+     * the queue crosses between idle and active.
+     */
+    private fun refreshQueueState() {
+        var notifyActive: Boolean? = null
+        val snapshot = synchronized(lock) {
+            val track = activeTrack
+            val active = track != null || pending.isNotEmpty()
+            if (active != queueActive) {
+                queueActive = active
+                notifyActive = active
+            }
+            DownloadQueueState(
+                activeTrack = track,
+                activeStatus = track?.let { _statuses.value[it.id] },
+                pendingCount = pending.size,
+                completedCount = runCompleted,
+                failedCount = runFailed,
+                lastFailedTrackTitle = lastFailedTrackTitle,
+            )
+        }
+        _queueState.value = snapshot
+        notifyActive?.let(onQueueActiveChanged)
     }
 
     // -- Files --------------------------------------------------------------

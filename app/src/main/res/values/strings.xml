@@ -364,6 +364,24 @@
 
     <string name="notification_channel_name">Pemutaran musik</string>
 
+    <string name="download_notification_channel_name">Unduhan lagu</string>
+    <string name="download_notification_channel_description">Progres unduhan lagu offline</string>
+    <string name="download_notification_title_active">Mengunduh %1$s</string>
+    <string name="download_notification_title_waiting">Menyiapkan unduhan</string>
+    <string name="download_notification_preparing">Menyiapkan…</string>
+    <string name="download_notification_preparing_text">Menyiapkan unduhan lagu…</string>
+    <string name="download_notification_progress_known">%1$d%% · %2$s / %3$s</string>
+    <string name="download_notification_progress_unknown">%1$s</string>
+    <string name="download_notification_queue_suffix">%1$s · %2$d lagu lagi</string>
+    <string name="download_notification_waiting_text">%1$d lagu dalam antrean</string>
+    <string name="download_notification_completed_title">Unduhan selesai</string>
+    <string name="download_notification_completed_text">%1$d lagu selesai diunduh.</string>
+    <string name="download_notification_partial_text">%1$d berhasil, %2$d gagal.</string>
+    <string name="download_notification_partial_text_with_title">%1$d berhasil, %2$d gagal. Terakhir: %3$s.</string>
+    <string name="download_notification_failed_title">Unduhan gagal</string>
+    <string name="download_notification_failed_title_named">Gagal mengunduh %1$s</string>
+    <string name="download_notification_failed_text">%1$d lagu gagal diunduh.</string>
+
     <string name="settings_group_app">Aplikasi</string>
     <string name="update_check_title">Periksa Pembaruan</string>
     <string name="update_current_version">Versi terpasang %1$s (%2$d)</string>

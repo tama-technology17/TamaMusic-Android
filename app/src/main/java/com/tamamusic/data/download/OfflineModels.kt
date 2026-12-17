@@ -32,6 +32,24 @@ sealed interface DownloadStatus {
 }
 
 /**
+ * Snapshot of the serial download queue for UI/notification consumers.
+ *
+ * Counters describe the current run and are reset when a new run starts, so
+ * a listener that sees [isActive] go from true to false can summarise what
+ * just happened without racing a separate event stream.
+ */
+data class DownloadQueueState(
+    val activeTrack: Track? = null,
+    val activeStatus: DownloadStatus? = null,
+    val pendingCount: Int = 0,
+    val completedCount: Int = 0,
+    val failedCount: Int = 0,
+    val lastFailedTrackTitle: String? = null,
+) {
+    val isActive: Boolean get() = activeTrack != null || pendingCount > 0
+}
+
+/**
  * JSON persistence for the downloads index and the pending queue.
  *
  * Deliberately kotlinx-based (not org.json): `org.json` is a stub in JVM unit

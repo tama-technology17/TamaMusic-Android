@@ -2,6 +2,7 @@ package com.tamamusic.di
 
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
+import com.tamamusic.data.download.DownloadService
 import com.tamamusic.data.download.OfflineStore
 import com.tamamusic.data.local.DetailCacheStore
 import com.tamamusic.data.local.HiddenArtistsStore
@@ -83,6 +84,19 @@ class AppContainer(context: Context) {
         httpClient = innerTubeClient.httpClient,
         lyricsManager = lyricsManager,
         scope = scope,
+        onQueueActiveChanged = { active ->
+            // The service observes queueState and stops itself once the queue
+            // drains, so only the idle -> active transition needs a start.
+            // A background-started process may be denied a foreground service;
+            // the queue still runs while the process lives, so don't crash.
+            if (active) {
+                try {
+                    DownloadService.start(context)
+                } catch (_: IllegalStateException) {
+                    // ForegroundServiceStartNotAllowedException on Android 12+.
+                }
+            }
+        },
     )
 
     val updateManager: UpdateManager = UpdateManager(

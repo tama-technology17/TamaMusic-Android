@@ -72,6 +72,7 @@ class OfflineStoreTest {
             8L
         },
         lyrics: suspend (Track) -> LyricsDocument? = { null },
+        onQueueActiveChanged: (Boolean) -> Unit = {},
     ) = OfflineStore(
         directory = directory,
         resolveAudio = { stream },
@@ -79,6 +80,7 @@ class OfflineStoreTest {
         fetchLyrics = lyrics,
         failureMessage = { "Gagal mengunduh ${it.title}." },
         scope = scope,
+        onQueueActiveChanged = onQueueActiveChanged,
     )
 
     @Test
@@ -229,6 +231,85 @@ class OfflineStoreTest {
         store.awaitIdle()
 
         assertEquals(listOf("v1"), store.entries.value.map { it.track.id })
+    }
+
+    @Test
+    fun queueStateReportsActiveProgressPendingAndCompletion() = runBlocking {
+        val second = track.copy(id = "v2", title = "Lagu Dua")
+        val firstStarted = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val transitions = mutableListOf<Boolean>()
+        val store = store(
+            download = { _, dest, progress ->
+                val call = ++calls
+                if (call == 1) {
+                    progress(4L, 8L)
+                    firstStarted.complete(Unit)
+                    release.await()
+                }
+                dest.writeBytes(ByteArray(8))
+                progress(8L, 8L)
+                8L
+            },
+            onQueueActiveChanged = { transitions += it },
+        )
+
+        store.enqueue(listOf(track, second))
+        firstStarted.await()
+
+        val running = store.queueState.value
+        assertEquals("v1", running.activeTrack?.id)
+        assertEquals(DownloadStatus.Running(4L, 8L), running.activeStatus)
+        assertEquals(1, running.pendingCount)
+        assertTrue(running.isActive)
+        assertEquals(listOf(true), transitions)
+
+        release.complete(Unit)
+        store.awaitIdle()
+
+        val idle = store.queueState.value
+        assertNull(idle.activeTrack)
+        assertNull(idle.activeStatus)
+        assertEquals(0, idle.pendingCount)
+        assertFalse(idle.isActive)
+        assertEquals(2, idle.completedCount)
+        assertEquals(0, idle.failedCount)
+        assertEquals(listOf(true, false), transitions)
+    }
+
+    @Test
+    fun queueStateSummarizesFailuresAndResetsForTheNextRun() = runBlocking {
+        val transitions = mutableListOf<Boolean>()
+        var fail = true
+        val store = store(
+            download = { _, dest, progress ->
+                if (fail) throw IOException("network down")
+                dest.writeBytes(ByteArray(8))
+                progress(8L, 8L)
+                8L
+            },
+            onQueueActiveChanged = { transitions += it },
+        )
+
+        store.enqueue(listOf(track))
+        store.awaitIdle()
+
+        val failed = store.queueState.value
+        assertFalse(failed.isActive)
+        assertEquals(0, failed.completedCount)
+        assertEquals(1, failed.failedCount)
+        assertEquals("Lagu", failed.lastFailedTrackTitle)
+
+        fail = false
+        store.enqueue(listOf(track.copy(id = "v2", title = "Lagu Dua")))
+        store.awaitIdle()
+
+        val done = store.queueState.value
+        assertEquals(1, done.completedCount)
+        assertEquals(0, done.failedCount)
+        assertNull(done.lastFailedTrackTitle)
+        assertEquals(listOf(true, false, true, false), transitions)
     }
 
     @Test
