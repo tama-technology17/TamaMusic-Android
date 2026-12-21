@@ -117,6 +117,7 @@ private fun VersionFilter.matches(track: Track): Boolean = when (this) {
 fun SearchScreen(
     container: AppContainer,
     onPlay: (tracks: List<Track>, startIndex: Int, sourceTag: String?) -> Unit,
+    onImageSearchClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val viewModel: SearchViewModel = viewModel(
@@ -129,6 +130,7 @@ fun SearchScreen(
         onQueryChange = viewModel::onQueryChange,
         onRetry = viewModel::retry,
         onPlay = onPlay,
+        onImageSearchClick = onImageSearchClick,
         modifier = modifier,
     )
 }
@@ -139,6 +141,7 @@ private fun SearchContent(
     onQueryChange: (String) -> Unit,
     onRetry: () -> Unit,
     onPlay: (tracks: List<Track>, startIndex: Int, sourceTag: String?) -> Unit,
+    onImageSearchClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var filter by rememberSaveable { mutableStateOf(VersionFilter.ALL) }
@@ -174,6 +177,7 @@ private fun SearchContent(
                 query = state.query,
                 onQueryChange = onQueryChange,
                 isLoading = state.isLoading,
+                onImageSearchClick = onImageSearchClick,
             )
 
             when {
@@ -295,6 +299,7 @@ private fun SearchMasthead(
     query: String,
     onQueryChange: (String) -> Unit,
     isLoading: Boolean,
+    onImageSearchClick: () -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val fieldInteraction = remember { MutableInteractionSource() }
@@ -384,6 +389,47 @@ private fun SearchMasthead(
                         )
                     }
                 }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            onClick = onImageSearchClick,
+            modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape,
+            color = Gold.copy(alpha = 0.10f),
+            border = BorderStroke(1.dp, Gold.copy(alpha = 0.30f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_image),
+                    contentDescription = null,
+                    tint = Gold,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.image_search_entry),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Cream,
+                    )
+                    Text(
+                        text = stringResource(R.string.image_search_entry_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_arrow_forward),
+                    contentDescription = null,
+                    tint = Gold.copy(alpha = 0.85f),
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
         Spacer(Modifier.height(14.dp))

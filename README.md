@@ -61,6 +61,15 @@ Coroutines/Flow.
   di `Dispatchers.Default` dan memakai Accompanist Lyrics Core (Apache-2.0);
   renderer karaoke dibuat di Compose Material 3 (AMLL Compose tidak dipakai
   karena berlisensi AGPL).
+- **Image to Music Search** — pilih tangkapan layar daftar lagu lewat Android
+  Photo Picker; ML Kit Text Recognition (model Latin terbundel) membaca teks
+  secara lokal di perangkat tanpa AI generatif. Ekstraktor berbasis bounding box
+  mengelompokkan label multi-baris, membuang noise status bar/header, membaca
+  grid seperti kolase 4×4 dalam urutan baris, memisahkan artis, dan
+  menghilangkan duplikat. Judul/artis bisa diedit atau dihapus sebelum semua
+  dicari paralel (maks. 3 request) lewat InnerTubeX filter `SONGS`; setiap item
+  menampilkan satu hasil teratas dengan sampul, judul, artis, dan tombol putar
+  yang terhubung ke pemutar yang sama.
 - **Cache Beranda offline** — payload Beranda terakhir disimpan lokal dan tetap
   ditampilkan bila jaringan gagal; hanya metadatanya, bukan file audio.
 - **Pencarian** — pencarian lagu dengan debounce 450 ms, status memuat, kosong,
@@ -88,7 +97,8 @@ app/src/main/java/com/tamamusic/
 │   │   ├── InnerTubeClient.kt      # Satu stack Ktor + InnerTubeX per proses
 │   │   └── StreamProvider.kt       # Resolusi stream + cache URL bertanda tangan
 │   ├── local/                        # ListeningHistory, Library, Preferences, HomeCache, Lyrics (DataStore)
-│   └── lyrics/                       # LyricsManager + provider HTTP/world clients
+│   ├── image/                        # OCR lokal ML Kit + ekstraksi judul berbasis koordinat
+│   ├── lyrics/                       # LyricsManager + provider HTTP/world clients
 │   └── repository/MusicRepository.kt
 ├── domain/model/                   # Track, HomeSection, AppResult, ResolvedStream, TasteEngine/grouping
 ├── player/
@@ -98,7 +108,7 @@ app/src/main/java/com/tamamusic/
 │   └── SabrAudioDataSource.kt      # Jembatan SABR ⇄ DataSource Media3
 ├── navigation/TamaMusicApp.kt      # Dua tab + overlay pemutar penuh
 ├── ui/
-│   ├── home/, search/, player/, album/, artist/, library/, settings/
+│   ├── home/, search/, imagesearch/, player/, album/, artist/, library/, settings/
 │   ├── components/                 # Baris/kartu lagu, mini player, skeleton, dll.
 │   └── theme/                      # Warna, tipografi, bentuk
 └── util/Format.kt
@@ -158,14 +168,15 @@ export JAVA_HOME="$HOME/.local/opt/jdk-21.0.13.1+2"   # sesuaikan
 export ANDROID_HOME="$HOME/Android/Sdk"               # sesuaikan
 
 ./gradlew :app:assembleDebug     # APK debug (sudah ditandatangani debug key)
-./gradlew :app:assembleRelease   # APK release (unsigned, R8 + resource shrink)
+./gradlew :app:assembleRelease   # APK release (R8 + resource shrink)
 ./gradlew :app:lintDebug
 ```
 
 Hasil:
 
 - Debug: `app/build/outputs/apk/debug/app-debug.apk`
-- Release: `app/build/outputs/apk/release/app-release-unsigned.apk`
+- Release: `app/build/outputs/apk/release/app-release.apk` (ditandatangani
+  `keystore.properties` bila tersedia; tanpa itu menjadi unsigned)
 
 Pasang APK debug ke perangkat:
 
@@ -194,6 +205,9 @@ distribusi. Ukuran APK debug terakhir ±23 MB.
   berlaku untuk karya turunan ini. Kode sumber disediakan di repositori ini.
 - Ikon Lucide berlisensi ISC. Path data disalin ke resource vektor lokal dengan
   catatan lisensi di setiap file.
+- Model OCR Latin ML Kit dibundel ke APK agar OCR tetap berjalan lokal tanpa
+  Play Services atau unduhan model tambahan; konsekuensinya ukuran APK release
+  bertambah.
 
 ## Checklist uji manual di perangkat
 
@@ -213,6 +227,10 @@ distribusi. Ukuran APK debug terakhir ±23 MB.
 10. Rotasi layar dan buka-tutup aplikasi: status pemutaran tetap konsisten.
 11. Tambahkan widget Now Playing 4×2: sampul, judul/artis, dan progres tampil;
     tombol prev/play-jeda/next bekerja dan ketukan area utama membuka pemutar.
+12. Di Pencarian, ketuk “Cari dari gambar”, pilih tangkapan layar berisi daftar
+    lagu: OCR berjalan lokal, judul yang diekstrak bisa diedit/dihapus, lalu
+    “Cari semua lagu” menampilkan progres dan satu hasil teratas per judul yang
+    dapat diputar. Uji juga gambar tanpa teks dan mode pesawat untuk galat.
 
 Jika muncul “YouTube meminta verifikasi untuk lagu ini”, itu respons sisi
 YouTube untuk permintaan tanpa sesi, bukan bug UI. Coba lagu lain atau jaringan

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="image_search_entry">Cari dari gambar</string>
+    <string name="image_search_entry_subtitle">Ekstrak judul lagu dari tangkapan layar</string>
+    <string name="image_search_eyebrow">Image Search</string>
+    <string name="image_search_title">Cari dari gambar</string>
+    <string name="image_search_subtitle">Pilih tangkapan layar daftar lagu. Teks dibaca di perangkat lalu dicari di InnerTubeX.</string>
+    <string name="image_search_back">Kembali</string>
+    <string name="image_search_pick_title">Pilih gambar</string>
+    <string name="image_search_pick_body">Foto atau tangkapan layar berisi judul lagu. OCR berjalan lokal di perangkat tanpa AI generatif.</string>
+    <string name="image_search_pick_button">Pilih gambar</string>
+    <string name="image_search_change_image">Ganti gambar</string>
+    <string name="image_search_processing_local">Teks diproses lokal</string>
+    <string name="image_search_recognizing">Membaca teks di perangkat…</string>
+    <string name="image_search_recognizing_body">Mengelompokkan judul berdasarkan posisi teks pada gambar.</string>
+    <string name="image_search_ocr_error_title">Teks gagal dibaca</string>
+    <string name="image_search_empty_title">Tidak ada judul lagu</string>
+    <string name="image_search_empty_body">Tidak menemukan judul lagu pada gambar ini. Coba gambar yang lebih jelas atau lebih terang.</string>
+    <string name="image_search_detected_eyebrow">Hasil ekstraksi</string>
+    <string name="image_search_detected_count">%1$d lagu terdeteksi</string>
+    <string name="image_search_edit_hint">Periksa judul dan artis. Edit bila perlu, lalu cari semua lagu.</string>
+    <string name="image_search_title_hint">Judul lagu</string>
+    <string name="image_search_artist_hint">Artis (opsional)</string>
+    <string name="image_search_delete">Hapus lagu</string>
+    <string name="image_search_search_all">Cari semua lagu</string>
+    <string name="image_search_search_again">Cari ulang semua</string>
+    <string name="image_search_searching_progress">Mencari %1$d dari %2$d lagu…</string>
+    <string name="image_search_searching_item">Mencari di InnerTubeX…</string>
+    <string name="image_search_play">Putar %1$s</string>
+    <string name="image_search_no_match">Tidak ditemukan di InnerTubeX. Coba edit judul atau artisnya.</string>
+    <string name="image_search_failed_inline">Gagal mencari: %1$s</string>
+    <string name="image_search_retry_item">Coba lagi</string>
+    <string name="image_search_no_results_yet">Hasil pencarian akan muncul di sini.</string>
+</resources>

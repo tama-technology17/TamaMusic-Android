@@ -33,8 +33,8 @@ android {
         applicationId = "com.tamamusic"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "1.7.0"
+        versionCode = 18
+        versionName = "1.8.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -131,7 +131,9 @@ dependencies {
     implementation(libs.lyrics.core)
     implementation(libs.innertubex)
     implementation(libs.reorderable)
+    implementation(libs.mlkit.text.recognition)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 

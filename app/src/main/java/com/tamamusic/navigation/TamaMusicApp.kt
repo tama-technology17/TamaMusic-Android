@@ -66,6 +66,7 @@ import com.tamamusic.ui.components.TamaBottomBar
 import com.tamamusic.ui.components.TrackActions
 import com.tamamusic.ui.home.HomeScreen
 import com.tamamusic.ui.home.SectionTrackListScreen
+import com.tamamusic.ui.imagesearch.ImageSearchScreen
 import com.tamamusic.ui.library.CollectionKind
 import com.tamamusic.ui.library.CollectionScreen
 import com.tamamusic.ui.library.LibraryScreen
@@ -226,6 +227,7 @@ fun TamaMusicApp(container: AppContainer) {
 
     val bottomRoute = when (currentRoute) {
         "library", "favorites", "recent", "mostPlayed", "downloads", "stats", "settings" -> "library"
+        "image-search" -> "search"
         else -> when {
             currentRoute.startsWith("playlist/") -> "library"
             currentRoute.startsWith("chart/") -> "home"
@@ -334,6 +336,14 @@ fun TamaMusicApp(container: AppContainer) {
                     composable("search") {
                         SearchScreen(
                             container = container,
+                            onPlay = onPlay,
+                            onImageSearchClick = { navController.navigate("image-search") },
+                        )
+                    }
+                    composable("image-search") {
+                        ImageSearchScreen(
+                            container = container,
+                            onBack = { navController.popBackStack() },
                             onPlay = onPlay,
                         )
                     }

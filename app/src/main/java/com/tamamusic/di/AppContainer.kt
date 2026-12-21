@@ -3,6 +3,8 @@ package com.tamamusic.di
 import android.content.Context
 import androidx.media3.common.util.UnstableApi
 import com.tamamusic.data.download.DownloadService
+import com.tamamusic.data.image.ImageTextRecognizer
+import com.tamamusic.data.image.MlKitImageTextRecognizer
 import com.tamamusic.data.download.OfflineStore
 import com.tamamusic.data.local.DetailCacheStore
 import com.tamamusic.data.local.HiddenArtistsStore
@@ -46,6 +48,7 @@ import kotlinx.coroutines.launch
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 class AppContainer(context: Context) {
+    private val appContext: Context = context.applicationContext
     val innerTubeClient: InnerTubeClient = InnerTubeClient()
     val streamProvider: StreamProvider = InnerTubeStreamProvider(innerTubeClient)
     val listeningHistoryStore: ListeningHistoryStore = ListeningHistoryStore(context)
@@ -123,6 +126,10 @@ class AppContainer(context: Context) {
         detailCacheStore = detailCacheStore,
         hiddenArtistsStore = hiddenArtistsStore,
     )
+
+    /** New instance per image-search ViewModel; closed in onCleared(). */
+    fun createImageTextRecognizer(): ImageTextRecognizer =
+        MlKitImageTextRecognizer(appContext)
 
     @Volatile
     var lyricsPrefetchEnabled: Boolean = true
