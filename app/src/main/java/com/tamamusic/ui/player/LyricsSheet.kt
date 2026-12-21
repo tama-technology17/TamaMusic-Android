@@ -67,6 +67,7 @@ import com.tamamusic.data.lyrics.PROVIDER_INNERTUBEX
 import com.tamamusic.data.lyrics.PROVIDER_LRC_RED
 import com.tamamusic.data.lyrics.PROVIDER_LRCLIB
 import com.tamamusic.data.lyrics.PROVIDER_LYRICS_OVH
+import com.tamamusic.data.lyrics.PROVIDER_NETEASE
 import com.tamamusic.di.AppContainer
 import com.tamamusic.domain.model.LyricsDocument
 import com.tamamusic.domain.model.LyricsRequest
@@ -612,11 +613,13 @@ private fun levelLabel(level: LyricsSyncLevel): String = stringResource(
 @Composable
 private fun expectedLevelLabel(providerId: String): String = stringResource(
     when (providerId) {
-        PROVIDER_BETTER_LYRICS,
-        PROVIDER_LRC_RED -> R.string.lyrics_level_syllable
+        PROVIDER_BETTER_LYRICS -> R.string.lyrics_level_word
 
+        PROVIDER_NETEASE,
+        PROVIDER_LRC_RED,
         PROVIDER_INNERTUBEX,
         PROVIDER_LRCLIB -> R.string.lyrics_level_line
+
         PROVIDER_LYRICS_OVH -> R.string.lyrics_level_plain
         else -> R.string.lyrics_level_word
     },

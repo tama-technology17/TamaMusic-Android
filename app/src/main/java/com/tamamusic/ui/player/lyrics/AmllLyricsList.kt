@@ -76,15 +76,15 @@ internal fun effectiveLevel(document: LyricsDocument): LyricsSyncLevel {
     if (timedLines.isEmpty()) return LyricsSyncLevel.PLAIN
     val wordLines = timedLines.count { it.words.isNotEmpty() }
     if (wordLines == 0) return LyricsSyncLevel.LINE
-    val coverage = wordLines.toFloat() / timedLines.size.toFloat()
-    return if (coverage < 0.5f) {
-        LyricsSyncLevel.LINE
-    } else if (document.syncLevel == LyricsSyncLevel.SYLLABLE) {
+    return if (document.syncLevel == LyricsSyncLevel.SYLLABLE) {
         LyricsSyncLevel.SYLLABLE
     } else {
         LyricsSyncLevel.WORD
     }
 }
+
+internal fun usesWordFill(line: LyricsLine, isSynced: Boolean): Boolean =
+    isSynced && line.startMs != null && line.words.isNotEmpty()
 
 /**
  * AMLL-style synced lyric list: spring focus scroll to the active line,
@@ -269,8 +269,7 @@ internal fun AmllLyricsList(
                             }
                         }
                         val startMs = line.startMs
-                        val useWordFill = isSynced && line.words.isNotEmpty() &&
-                            (level == LyricsSyncLevel.WORD || level == LyricsSyncLevel.SYLLABLE)
+                        val useWordFill = usesWordFill(line, isSynced)
 
                         Box(
                             modifier = Modifier

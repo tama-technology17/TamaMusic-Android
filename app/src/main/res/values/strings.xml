@@ -383,6 +383,16 @@
     <string name="download_notification_failed_text">%1$d lagu gagal diunduh.</string>
 
     <string name="settings_group_app">Aplikasi</string>
+    <string name="widget_now_playing_label">Now Playing</string>
+    <string name="widget_now_playing_description">Kontrol pemutar musik TamaMusic langsung dari layar utama.</string>
+    <string name="widget_empty_title">Belum ada lagu diputar</string>
+    <string name="widget_empty_subtitle">Ketuk untuk membuka TamaMusic</string>
+    <string name="widget_buffering">Memuat…</string>
+    <string name="widget_action_play">Putar</string>
+    <string name="widget_action_pause">Jeda</string>
+    <string name="widget_action_previous">Lagu sebelumnya</string>
+    <string name="widget_action_next">Lagu berikutnya</string>
+    <string name="widget_action_open">Buka TamaMusic</string>
     <string name="update_check_title">Periksa Pembaruan</string>
     <string name="update_current_version">Versi terpasang %1$s (%2$d)</string>
     <string name="update_card_body">Periksa rilis terbaru TamaMusic langsung dari aplikasi.</string>

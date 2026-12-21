@@ -28,9 +28,12 @@ import java.io.IOException
 @UnstableApi
 class MusicService : MediaSessionService() {
 
-    private companion object {
-        const val VIDEO_LOG_TAG = "TamaVideo"
-        const val POSITION_POLL_MS = 250L
+    companion object {
+        const val ACTION_WIDGET_TOGGLE = "com.tamamusic.action.WIDGET_TOGGLE"
+        const val ACTION_WIDGET_NEXT = "com.tamamusic.action.WIDGET_NEXT"
+        const val ACTION_WIDGET_PREVIOUS = "com.tamamusic.action.WIDGET_PREVIOUS"
+        private const val VIDEO_LOG_TAG = "TamaVideo"
+        private const val POSITION_POLL_MS = 250L
     }
 
     private var mediaSession: MediaSession? = null
@@ -146,6 +149,52 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_WIDGET_TOGGLE,
+            ACTION_WIDGET_NEXT,
+            ACTION_WIDGET_PREVIOUS,
+            -> {
+                val player = mediaSession?.player
+                if (player == null || player.mediaItemCount == 0) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                when (intent.action) {
+                    ACTION_WIDGET_TOGGLE -> toggleFromWidget(player)
+                    ACTION_WIDGET_NEXT -> if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+                    ACTION_WIDGET_PREVIOUS -> {
+                        if (player.currentPosition > 3_000L) {
+                            player.seekTo(0L)
+                        } else if (player.hasPreviousMediaItem()) {
+                            player.seekToPreviousMediaItem()
+                        } else {
+                            player.seekTo(0L)
+                        }
+                    }
+                }
+                return START_NOT_STICKY
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun toggleFromWidget(player: Player) {
+        when {
+            player.playbackState == Player.STATE_ENDED -> {
+                player.seekTo(0L)
+                player.play()
+            }
+
+            player.playWhenReady -> player.pause()
+
+            else -> {
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                player.play()
+            }
+        }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player

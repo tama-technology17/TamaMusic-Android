@@ -33,6 +33,9 @@ Coroutines/Flow.
 - **Detail album & artis** — halaman album dengan semua lagu (termasuk pagination)
   dan rilisan serupa, serta halaman artis dengan lagu terpopuler, album/single,
   dan artis serupa dari InnerTubeX.
+- **Widget Now Playing 4×2** — widget layar utama dengan sampul, judul/artis,
+  progres, dan tombol sebelumnya/putar-jeda/berikutnya; ketuk area utama untuk
+  membuka pemutar. State disimpan lokal dan didorong dari pemutar, bukan polling.
 - **Player lanjutan** — seekbar kustom dengan buffered progress, bubble waktu
   saat scrub, tap/drag-to-seek, dan posisi yang dihaluskan berbasis frame;
   cover player dimuat hingga 1024px, target sentuh ikon 48dp, timer tidur di
@@ -51,9 +54,9 @@ Coroutines/Flow.
   tanpa RenderEffect per frame), tint warna dominan, dan tingkat blur yang bisa
   dipilih (Tajam/Ringan/Sedang/Tinggi). Renderer karaoke membungkus kata/suku
   kata ke baris berikutnya agar baris panjang tidak terpotong. Provider yang
-  terverifikasi: Better Lyrics, Unison, LiriQo, LRC.RED, LRCLIB, lyrics.ovh,
-  dan InnerTubeX. SimpMusic dan Lyrically saat ini tampil nonaktif karena
-  endpoint publiknya mengembalikan 403. InnerTubeX synced lyrics menjadi
+  terverifikasi: Better Lyrics, Unison, LiriQo, NetEase Lyrics, LRC.RED, LRCLIB,
+  lyrics.ovh, dan InnerTubeX. NetEase menggantikan SimpMusic dan Lyrically
+  yang endpoint publiknya mengembalikan 403. InnerTubeX synced lyrics menjadi
   fallback terakhir, diikuti plain lyrics InnerTubeX. Parser TTML/LRC berjalan
   di `Dispatchers.Default` dan memakai Accompanist Lyrics Core (Apache-2.0);
   renderer karaoke dibuat di Compose Material 3 (AMLL Compose tidak dipakai
@@ -208,6 +211,8 @@ distribusi. Ukuran APK debug terakhir ±23 MB.
 9. Putar lagu secara berurutan sampai akhir antrean; tombol berikutnya nonaktif
    di lagu terakhir.
 10. Rotasi layar dan buka-tutup aplikasi: status pemutaran tetap konsisten.
+11. Tambahkan widget Now Playing 4×2: sampul, judul/artis, dan progres tampil;
+    tombol prev/play-jeda/next bekerja dan ketukan area utama membuka pemutar.
 
 Jika muncul “YouTube meminta verifikasi untuk lagu ini”, itu respons sisi
 YouTube untuk permintaan tanpa sesi, bukan bug UI. Coba lagu lain atau jaringan

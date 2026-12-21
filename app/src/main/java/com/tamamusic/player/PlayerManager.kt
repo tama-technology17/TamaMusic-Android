@@ -27,6 +27,7 @@ import com.tamamusic.domain.model.SIGNAL_PLAY
 import com.tamamusic.domain.model.StreamPlaybackException
 import com.tamamusic.domain.model.Track
 import com.tamamusic.domain.model.toUserMessage
+import com.tamamusic.widget.NowPlayingWidgetPublisher
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +109,8 @@ class PlayerManager(
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val widgetPublisher = NowPlayingWidgetPublisher(appContext)
+
     private var controller: MediaController? = null
     private var connecting = false
     private var tickerJob: Job? = null
@@ -129,6 +132,9 @@ class PlayerManager(
     private data class PendingPlay(val tracks: List<Track>, val index: Int, val sourceTag: String? = null)
 
     init {
+        scope.launch {
+            state.collect(widgetPublisher::onState)
+        }
         // Video mode is remembered across launches; load it before the first
         // play() so a resumed session starts in the same mode.
         scope.launch {

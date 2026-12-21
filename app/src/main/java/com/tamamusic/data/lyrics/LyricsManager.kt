@@ -38,7 +38,7 @@ class LyricsException(message: String) : Exception(message)
  * song fails fast instead of re-running the whole waterfall.
  */
 class LyricsManager(
-    private val providers: LyricsProviders,
+    private val providers: LyricsFetcher,
     private val store: LyricsStore,
     private val offlineLyrics: suspend (String) -> LyricsDocument? = { null },
 ) {
@@ -52,8 +52,11 @@ class LyricsManager(
     /** Valid cached document for [request] under current preferences, if any. */
     suspend fun cached(request: LyricsRequest): LyricsDocument? {
         val preferences = store.preferences()
-        val manualProviderId = preferences.perTrackOverrides[request.trackId]
-            ?: if (preferences.mode == LyricsMode.MANUAL) preferences.defaultProviderId else null
+        val manualProviderId = LyricsSyncSelector.availableManualProviderId(
+            preferences.perTrackOverrides[request.trackId]
+                ?: if (preferences.mode == LyricsMode.MANUAL) preferences.defaultProviderId else null,
+            forced = false,
+        )
         return cachedWith(preferences, request, manualProviderId)
     }
 
@@ -120,11 +123,15 @@ class LyricsManager(
                 if (LyricsValidator.isValid(cached, request)) return cached
             }
         } else {
+            var best: LyricsDocument? = null
             for (providerId in orderedAvailableProviders(preferences)) {
-                store.document(request.trackId, providerId)?.let { cached ->
-                    if (LyricsValidator.isValid(cached, request)) return cached
-                }
+                val cached = store.document(request.trackId, providerId) ?: continue
+                if (!LyricsValidator.isValid(cached, request)) continue
+                val chosen = LyricsSyncSelector.choose(best, cached)
+                best = chosen
+                if (LyricsSyncSelector.isWordOrBetter(chosen)) break
             }
+            if (best != null) return best
         }
         // Lyrics saved with a download are the user's own copy: they survive
         // cache eviction and remain valid in manual mode.
@@ -150,9 +157,10 @@ class LyricsManager(
     ): LyricsDocument {
         val preferences = store.preferences()
         val overrideProviderId = preferences.perTrackOverrides[request.trackId]
-        val manualProviderId = forceProviderId
-            ?: overrideProviderId
+        val configurManualProviderId = overrideProviderId
             ?: if (preferences.mode == LyricsMode.MANUAL) preferences.defaultProviderId else null
+        val manualProviderId = forceProviderId
+            ?: LyricsSyncSelector.availableManualProviderId(configurManualProviderId, forced = false)
 
         if (!forceRefresh) {
             cachedWith(preferences, request, manualProviderId)?.let { return it }
@@ -209,16 +217,26 @@ class LyricsManager(
             }
         }
 
+        var best: LyricsDocument? = null
+
         for (providerId in orderedAvailableProviders(preferences)) {
             if (providerId == manualProviderId) continue
-            attempt(providerId, allowCooldownSkip = true)?.let { return it }
+            val document = attempt(providerId, allowCooldownSkip = true) ?: continue
+            val chosen = LyricsSyncSelector.choose(best, document)
+            best = chosen
+            if (LyricsSyncSelector.isWordOrBetter(chosen)) return chosen
         }
 
         // InnerTubeX is normally last in the persisted order. If a custom order
         // somehow removed it, still use it as the final fallback.
         if (PROVIDER_INNERTUBEX !in orderedAvailableProviders(preferences)) {
-            attempt(PROVIDER_INNERTUBEX, allowCooldownSkip = false)?.let { return it }
+            attempt(PROVIDER_INNERTUBEX, allowCooldownSkip = false)?.let { document ->
+                val chosen = LyricsSyncSelector.choose(best, document)
+                best = chosen
+                if (LyricsSyncSelector.isWordOrBetter(chosen)) return chosen
+            }
         }
+        best?.let { return it }
 
         // Last resort when every provider fails (or the device is offline): a
         // document saved with the download is still the right lyrics.

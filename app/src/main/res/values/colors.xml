@@ -3,4 +3,10 @@
     <color name="ink">#0A090C</color>
     <color name="gold">#F2C879</color>
     <color name="icon_background">#0A090C</color>
+    <color name="widget_background">#F5121015</color>
+    <color name="widget_surface">#232028</color>
+    <color name="widget_cream">#F4EFE6</color>
+    <color name="widget_muted">#A49DA9</color>
+    <color name="widget_gold">#F2C879</color>
+    <color name="widget_ink">#0A090C</color>
 </resources>

@@ -27,10 +27,9 @@ import org.json.JSONObject
 const val PROVIDER_BETTER_LYRICS = "betterlyrics"
 const val PROVIDER_UNISON = "unison"
 const val PROVIDER_LIRIQO = "liriqo"
+const val PROVIDER_NETEASE = "netease"
 const val PROVIDER_LRC_RED = "lrcred"
-const val PROVIDER_SIMPMUSIC = "simpmusic"
 const val PROVIDER_LRCLIB = "lrclib"
-const val PROVIDER_LYRICALLY = "lyrically"
 const val PROVIDER_LYRICS_OVH = "lyrics_ovh"
 const val PROVIDER_INNERTUBEX = "innertubex"
 
@@ -38,6 +37,7 @@ val DEFAULT_LYRICS_ORDER = listOf(
     PROVIDER_BETTER_LYRICS,
     PROVIDER_UNISON,
     PROVIDER_LIRIQO,
+    PROVIDER_NETEASE,
     PROVIDER_LRC_RED,
     PROVIDER_LRCLIB,
     PROVIDER_LYRICS_OVH,
@@ -66,20 +66,13 @@ val LYRICS_PROVIDER_DESCRIPTORS = listOf(
         attributionRequired = true,
     ),
     LyricsProviderDescriptor(
-        id = PROVIDER_SIMPMUSIC,
-        displayName = "SimpMusic",
-        available = false,
-        unavailableReason = "403: khusus client SimpMusic",
+        id = PROVIDER_NETEASE,
+        displayName = "NetEase Lyrics",
+        attributionRequired = true,
     ),
     LyricsProviderDescriptor(
         id = PROVIDER_LRCLIB,
         displayName = "LRCLIB",
-    ),
-    LyricsProviderDescriptor(
-        id = PROVIDER_LYRICALLY,
-        displayName = "Lyrically",
-        available = false,
-        unavailableReason = "403: endpoint YouTube/Spotify tidak tersedia",
     ),
     LyricsProviderDescriptor(
         id = PROVIDER_LYRICS_OVH,
@@ -94,19 +87,24 @@ val LYRICS_PROVIDER_DESCRIPTORS = listOf(
 class LyricsProviderException(message: String, val httpCode: Int? = null) :
     Exception(message)
 
+fun interface LyricsFetcher {
+    suspend fun fetch(providerId: String, request: LyricsRequest): LyricsDocument?
+}
+
 private const val USER_AGENT = "TamaMusic/1.0.0 (Android)"
 
 class LyricsProviders(
     private val httpClient: HttpClient,
     private val innerTubeClient: InnerTubeClient,
     private val clientIdProvider: suspend () -> String,
-) {
+) : LyricsFetcher {
 
-    suspend fun fetch(providerId: String, request: LyricsRequest): LyricsDocument? =
+    override suspend fun fetch(providerId: String, request: LyricsRequest): LyricsDocument? =
         when (providerId) {
             PROVIDER_BETTER_LYRICS -> fetchBetterLyrics(request)
             PROVIDER_UNISON -> fetchUnison(request)
             PROVIDER_LIRIQO -> fetchLiriQo(request)
+            PROVIDER_NETEASE -> fetchNetease(request)
             PROVIDER_LRC_RED -> fetchLrcRed(request)
             PROVIDER_LRCLIB -> fetchLrcLib(request)
             PROVIDER_LYRICS_OVH -> fetchLyricsOvh(request)
@@ -245,6 +243,84 @@ class LyricsProviders(
             upstream.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
     }
 
+    private suspend fun fetchNetease(request: LyricsRequest): LyricsDocument? {
+        val searchText = fetchText(
+            url = "https://music.163.com/api/cloudsearch/pc",
+            params = mapOf(
+                "s" to "${request.title} ${request.primaryArtist}",
+                "type" to "1",
+                "limit" to "8",
+            ),
+            headers = mapOf("Referer" to "https://music.163.com/"),
+        ) ?: return null
+        val songs = runCatching {
+            JSONObject(searchText).optJSONObject("result")?.optJSONArray("songs")
+        }.getOrNull() ?: return null
+
+        data class Candidate(val id: Long, val title: String, val artist: String, val durationMs: Long)
+
+        val candidates = buildList {
+            for (index in 0 until songs.length()) {
+                val song = songs.optJSONObject(index) ?: continue
+                val id = song.optLong("id", 0L).takeIf { it > 0L } ?: continue
+                val artists = song.optJSONArray("ar") ?: song.optJSONArray("artists")
+                val artist = buildList {
+                    if (artists != null) {
+                        for (artistIndex in 0 until artists.length()) {
+                            artists.optJSONObject(artistIndex)?.optString("name")
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let(::add)
+                        }
+                    }
+                }.joinToString(", ")
+                val durationMs = song.optLong("dt", song.optLong("duration", 0L))
+                val title = song.optString("name")
+                if (!LyricsValidator.metadataMatches(
+                        candidateTitle = title,
+                        candidateArtist = artist,
+                        candidateDurationSeconds = durationMs / 1000.0,
+                        request = request,
+                        durationToleranceSeconds = 6.0,
+                    )
+                ) {
+                    continue
+                }
+                add(Candidate(id, title, artist, durationMs))
+            }
+        }.sortedBy { candidate ->
+            if (request.durationSeconds > 0L && candidate.durationMs > 0L) {
+                kotlin.math.abs(candidate.durationMs / 1000L - request.durationSeconds)
+            } else {
+                Long.MAX_VALUE
+            }
+        }.take(3)
+
+        for (candidate in candidates) {
+            val lyricText = fetchText(
+                url = "https://music.163.com/api/song/lyric",
+                params = mapOf(
+                    "id" to candidate.id.toString(),
+                    "lv" to "-1",
+                    "kv" to "-1",
+                    "tv" to "-1",
+                ),
+                headers = mapOf("Referer" to "https://music.163.com/"),
+            ) ?: continue
+            val lrc = runCatching {
+                JSONObject(lyricText).optJSONObject("lrc")?.optString("lyric")
+            }.getOrNull().orEmpty()
+            if (lrc.isBlank()) continue
+            parseSyncedText(
+                content = lrc,
+                request = request,
+                providerId = PROVIDER_NETEASE,
+                providerName = "NetEase Lyrics",
+                attribution = "Lyrics from NetEase Cloud Music",
+            )?.let { return it }
+        }
+        return null
+    }
+
     private suspend fun fetchLrcRed(request: LyricsRequest): LyricsDocument? {
         val query = "${request.title} ${request.primaryArtist}"
         val searchText = fetchText(
@@ -374,61 +450,10 @@ class LyricsProviders(
         providerName: String,
         attribution: String?,
     ): LyricsDocument? {
-        val parsed = withContext(Dispatchers.Default) {
-            runCatching { AutoParser().parse(content) }.getOrNull()
+        val document = withContext(Dispatchers.Default) {
+            parseSyncedDocument(content, request, providerId, providerName, attribution)
         }
-        val lines = parsed?.lines.orEmpty().mapNotNull { line ->
-            when (line) {
-                is KaraokeLine -> {
-                    val words = line.syllables.map { syllable ->
-                        LyricsWord(
-                            text = syllable.content,
-                            startMs = syllable.start,
-                            endMs = syllable.end,
-                            phonetic = syllable.phonetic?.takeIf { it.isNotBlank() }
-                                ?: Romanizer.romanize(syllable.content),
-                            phoneticSeparatorBefore = syllable.phoneticSeparatorBefore
-                                ?.takeIf { it.isNotEmpty() },
-                        )
-                    }
-                    LyricsLine(
-                        text = words.joinToString("") { it.text },
-                        startMs = line.start,
-                        endMs = line.end,
-                        words = words,
-                        phonetic = line.phonetic?.takeIf { it.isNotBlank() }
-                            ?: buildLinePhonetic(words),
-                    )
-                }
-
-                is SyncedLine -> LyricsLine(
-                    text = line.content,
-                    startMs = line.start,
-                    endMs = line.end,
-                    phonetic = Romanizer.romanize(line.content),
-                )
-
-                else -> null
-            }
-        }
-
-        if (lines.isEmpty()) {
-            return plainDocument(content, request, providerId, providerName, attribution)
-        }
-
-        val level = if (lines.any { it.words.isNotEmpty() }) {
-            LyricsSyncLevel.SYLLABLE
-        } else {
-            LyricsSyncLevel.LINE
-        }
-        return LyricsDocument(
-            trackId = request.trackId,
-            providerId = providerId,
-            providerName = providerName,
-            syncLevel = level,
-            lines = lines,
-            attribution = attribution,
-        )
+        return document ?: plainDocument(content, request, providerId, providerName, attribution)
     }
 
     private fun plainDocument(
@@ -450,21 +475,6 @@ class LyricsProviders(
             lines = lines,
             attribution = attribution,
         )
-    }
-
-    /** Joins per-word phonetics with their provider separators, falling
-     *  back to spaces. Returns null when no word carries a phonetic. */
-    private fun buildLinePhonetic(words: List<com.tamamusic.domain.model.LyricsWord>): String? {
-        if (words.none { it.phonetic != null }) return null
-        val out = StringBuilder()
-        words.forEachIndexed { index, word ->
-            val phonetic = word.phonetic ?: return@forEachIndexed
-            if (index > 0 && out.isNotEmpty()) {
-                out.append(word.phoneticSeparatorBefore ?: " ")
-            }
-            out.append(phonetic)
-        }
-        return out.toString().takeIf { it.isNotBlank() }
     }
 
     private suspend fun fetchText(
@@ -502,4 +512,98 @@ class LyricsProviders(
     private companion object {
         const val MAX_LYRICS_TEXT_BYTES = 2_000_000
     }
+}
+
+internal fun parseSyncedDocument(
+    content: String,
+    request: LyricsRequest,
+    providerId: String,
+    providerName: String,
+    attribution: String?,
+): LyricsDocument? {
+    val parsed = runCatching { AutoParser().parse(content) }.getOrNull()
+    val lines = parsed?.lines.orEmpty().mapNotNull { line ->
+        when (line) {
+            is KaraokeLine -> {
+                val words = line.syllables.map { syllable ->
+                    LyricsWord(
+                        text = syllable.content,
+                        startMs = syllable.start,
+                        endMs = syllable.end,
+                        phonetic = syllable.phonetic?.takeIf { it.isNotBlank() }
+                            ?: Romanizer.romanize(syllable.content),
+                        phoneticSeparatorBefore = syllable.phoneticSeparatorBefore
+                            ?.takeIf { it.isNotEmpty() },
+                    )
+                }
+                LyricsLine(
+                    text = words.joinToString("") { it.text },
+                    startMs = line.start,
+                    endMs = line.end,
+                    words = words,
+                    phonetic = line.phonetic?.takeIf { it.isNotBlank() }
+                        ?: buildLinePhonetic(words),
+                )
+            }
+
+            is SyncedLine -> LyricsLine(
+                text = line.content,
+                startMs = line.start,
+                endMs = line.end,
+                phonetic = Romanizer.romanize(line.content),
+            )
+
+            else -> null
+        }
+    }
+
+    if (lines.isEmpty()) return null
+
+    val hasWords = lines.any { it.words.isNotEmpty() }
+    val level = when {
+        !hasWords -> LyricsSyncLevel.LINE
+        declaredTtmlSyncLevel(content) == LyricsSyncLevel.SYLLABLE -> LyricsSyncLevel.SYLLABLE
+        else -> LyricsSyncLevel.WORD
+    }
+    return LyricsDocument(
+        trackId = request.trackId,
+        providerId = providerId,
+        providerName = providerName,
+        syncLevel = level,
+        lines = lines,
+        attribution = attribution,
+    )
+}
+
+private val TTML_TIMING_REGEX = Regex(
+    """(?:itunes:)?timing\s*=\s*["']([^"']+)["']""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** TTML declares word/syllable granularity on the root element. Only a
+ *  declared syllable/character timing enables the floating syllable effect;
+ *  ordinary word timing (and LRC enhanced formats) stays [LyricsSyncLevel.WORD]. */
+internal fun declaredTtmlSyncLevel(content: String): LyricsSyncLevel? {
+    val timing = TTML_TIMING_REGEX.find(content)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
+    return when (timing) {
+        "syllable", "character" -> LyricsSyncLevel.SYLLABLE
+        "word" -> LyricsSyncLevel.WORD
+        "line" -> LyricsSyncLevel.LINE
+        else -> null
+    }
+}
+
+/** Joins per-word phonetics with their provider separators, falling
+ *  back to spaces. Returns null when no word carries a phonetic. */
+private fun buildLinePhonetic(words: List<LyricsWord>): String? {
+    if (words.none { it.phonetic != null }) return null
+    val out = StringBuilder()
+    words.forEachIndexed { index, word ->
+        val phonetic = word.phonetic ?: return@forEachIndexed
+        if (index > 0 && out.isNotEmpty()) {
+            out.append(word.phoneticSeparatorBefore ?: " ")
+        }
+        out.append(phonetic)
+    }
+    return out.toString().takeIf { it.isNotBlank() }
 }
