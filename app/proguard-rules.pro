@@ -9,3 +9,8 @@
 # Ktor / OkHttp reflection used by the engines.
 -dontwarn org.slf4j.**
 -dontwarn org.conscrypt.**
+
+# ML Kit (via Firebase Components) discovers its registrars from manifest
+# metadata and instantiates them with reflection. Keep the whole class,
+# especially the no-arg constructor, so R8 cannot strip it in release builds.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { *; }

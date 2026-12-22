@@ -1,5 +1,6 @@
 package com.tamamusic.ui.imagesearch
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -94,6 +95,7 @@ class ImageSearchViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
+                Log.e(TAG, "OCR failed for selected image", error)
                 if (generation != recognitionGeneration) return@launch
                 _state.update { current ->
                     if (current.imageUri != imageUri) {
@@ -273,6 +275,7 @@ class ImageSearchViewModel(
     }
 
     companion object {
+        private const val TAG = "ImageSearch"
         private const val MAX_CONCURRENT_SEARCHES = 3
         private const val OCR_FAILED_MESSAGE =
             "Teks pada gambar tidak bisa dibaca. Coba gambar lain."
